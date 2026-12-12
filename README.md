@@ -16,13 +16,20 @@ Highlights:
   spaced automatically from one main jaw seat.
 - **Hard jaws** (normal or reversed, stepped jaws with up to three seats) and **soft jaws**
   (local copies you cut, plus uncut soft jaw stock for the jaw-cutting setup).
-- **Three stations per job file:** OP1 (the part goes to the fixture) and OP2 / OP3 (the
-  fixture comes to the part, so each op cuts the previous op's rest stock). Each station has its
-  own plate, vise, jaws and WCS.
+- **One station per setup** (3 by default, up to 9): OP1 (the part goes to the fixture) and OP2
+  and later (the fixture comes to the part, so each op cuts the previous op's rest stock). Each
+  station has its own plate, vise, jaws and WCS, or the stock can sit straight on a plate.
 - **CAM aware:** setups are linked to their station by name (`Op 1`, `Op 2`, `Op 3`) and keep
   their fixture and WCS selections across swaps.
-- **Shareable library:** a plain JSON file that can live on a shared drive.
-
+- **Job setup tools:** Orient Part (pick the face that sits down and an X edge), Size Stock (box,
+  round bar or dovetail stock from per-side allowances, rounded up to a stock size), Cut Soft Jaw
+  Pocket (the part's outline cut into soft jaws, with drilled corner reliefs) and per vise/jaw
+  clamping range checks.
+- **Library tools:** Rig Fixture (click faces, edges and holes on a vendor model to create the
+  `FM_*` joint origins) and Add Stud Pattern (52 / 96 mm zero point stud holes with their joint
+  origin).
+- **Shared library:** a plain JSON file, optionally shared through a Fusion hub folder and merged
+  entry by entry, so several people can register fixtures at once.
 When you swap, the add-in deletes its own joints, replaces what changed inside its container, and
 recreates the joints from the joint origin names. It never tries to repair a joint that a
 replaced component broke, so a swap has the same result every time.
@@ -40,7 +47,8 @@ replaced component broke, so a swap has the same result every time.
    click **+**, and choose the `FixtureManager` folder.
 3. Select **FixtureManager** and click **Run**. Tick *Run on Startup* to load it every time.
 4. A **FIXTURES** tab appears in the Design and Manufacture workspaces with **Apply / Swap
-   Fixture**, **Register Fixture**, **Fixture Library**, **Publish Version** and **Check for
+   Fixture**, **Orient Part**, **Size Stock**, **Cut Soft Jaw Pocket**, **Rig Fixture**, **Add Stud
+   Pattern**, **Register Fixture**, **Fixture Library**, **Publish Version** and **Check for
    Updates**.
 
 **As a git clone (to get updates from inside Fusion):**
@@ -54,59 +62,180 @@ versions from GitHub, lists their notes, and installs them (Stop and Run the add
 **Publish Version** is for maintainers of a fork: it commits, tags and pushes a new version to
 the clone's own `origin`.
 
-The library file defaults to `~/Documents/FixtureManager/fixture_library.json`. Change the path
-in **Fixture Library** to share one library across several computers.
+The library file defaults to `~/Documents/FixtureManager/fixture_library.json`.
+
+### Shared library (Fusion hub)
+
+Tick **Share in Fusion hub** in **Fixture Library** (on each computer). The library, presets,
+machine locations and saved defaults (stock rule, stud spec, soft jaw settings) then live in the
+hub folder **Fixture Manager / Library** as `fixture_library.json` and `fixture_presets.json`,
+shared by everyone who turns sharing on.
+
+- **This PC's files are the offline copy.** Everything keeps working without a connection; changes
+  upload with the next save once the hub is reachable.
+- **Reading:** before a command reads the library (at most every 20 s), the hub files are
+  downloaded when they have a new version and merged into this PC's copy.
+- **Saving:** after a command saves the library, it merges with the hub once more and uploads a new
+  version of the same hub files (once the command has closed; Fusion doesn't allow uploads inside
+  one). The files' version history in the hub is the library's history.
+- **Merging, entry by entry:** a fixture, preset, location or setting changed on one computer only
+  keeps that change, and a removal counts as a change. Changed on both, the one saved last wins
+  (by its `updated` time; this PC's when there's no time). Removed on one and edited on the other,
+  the edit is kept. Two people registering different fixtures at the same time both keep theirs.
+- **Just after a save:** the hub needs about 30 s before a new version can be downloaded. Until
+  then the other computers use their own copy, and an upload waiting on it retries by itself.
+- Turning sharing on the first time merges this PC's library with whatever is already in the hub.
+  The **Fixture Library** dialog shows the sync status.
+
 
 ## 2. Prepare library files (once per fixture)
 
-Model each piece of workholding as its own **non-configured** Fusion design, add the joint
+Model each piece of workholding as its own, **non-configured** Fusion design, add the joint
 origins below, save it, and run **Register Fixture** while it is the active document. Pick its
 **Type**, give it a display name, and the URN plus its joint origins are stored in the library.
 Re-register after you add, move or rename joint origins.
 
-All joint origins have **Z pointing up**. Joint origins inside child components are found too.
+All joint origins have **Z pointing up** in the file, except where noted. Joint origins inside
+child components are found too. When a name repeats, it is shown as `<occurrence>/<name>`.
 
 | Type | Joint origins |
 |---|---|
-| **Zero point plate** | `FM_PlateMount` where the plate sits on the machine. `FM_WCS` at the top center of the plate (the work offset). One receiver per position and stud pattern on the top face, named `FM_ZP_<position>_<pattern>`, e.g. `FM_ZP_Center_96`, `FM_ZP_A_52` |
-| **Vise** (body and master jaws) | `FM_Center`, `FM_BaseTop`, and `FM_JawSeat_A1` / `FM_JawSeat_A2` (plus `B1/B2` … for more positions) where each jaw bolts on, X pointing toward the center. One stud per pattern it can mount with, `FM_ZP_52` and/or `FM_ZP_96`, on the underside |
-| **Centering chuck** | `FM_Center` on the chuck axis, ONE main jaw seat `FM_JawSeat_A1` on a jaw slot, and `FM_ZP_` studs. In Register enter the **Jaw counts** it can run, e.g. `3, 6`. The other seats are generated at Apply, evenly spaced (2 = 180°, 3 = 120°, …) |
-| **Hard jaw** (one jaw) | `FM_Bolt` at the bolt interface, `FM_Grip` on the gripping edge (centered across the jaw), and `FM_GripRev` on the reversed edge if it can be flipped. Each grip sits where the part sits. Stepped chuck jaws add `FM_Grip2` / `FM_GripRev2` (jaw step 1) and `FM_Grip3` / `FM_GripRev3` (jaw step 2). The jaw faces from `FM_Bolt` toward `FM_Grip` |
+| **Zero point plate** | `FM_PlateMount` where the plate sits on the machine (also the machine-model attachment point). `FM_WCS` at the top center of the plate: the work offset. One receiver per position and stud pattern, `FM_ZP_<position>_<pattern>`, on the top face, e.g. `FM_ZP_Center_96`, `FM_ZP_A_52`, `FM_ZP_B_52` |
+| **Vise** (body and master jaws only) | `FM_Center`, `FM_BaseTop`, and `FM_JawSeat_A1/A2` (plus `B1/B2` …) with X pointing toward the center. One stud per pattern it can mount with, `FM_ZP_52` and/or `FM_ZP_96`, on the underside |
+| **Centering chuck** (main jaw + jaw count) | `FM_Center` on the chuck axis, `FM_BaseTop`, ONE main jaw seat `FM_JawSeat_A1` on a jaw slot (Z up, X pointing at the axis), and `FM_ZP_96` / `FM_ZP_52` studs. In Register also enter the **Jaw counts** it can run, e.g. `2, 3, 6`. In Apply you pick the **Number of jaws**: jaw 1 goes on the main seat and the others are spaced evenly around the axis (2 = 180°, 3 = 120°, 4 = 90°, 6 = 60°). All jaws slide to the grip width (the bar diameter) from one parameter, and the bar is centered on the axis. Use the Round stock configuration |
+| **Vise with more seats** | A vise whose positions have more than two seats (`FM_JawSeat_A1` … `A6`) also works: one jaw per seat, all sliding together |
+| **Hard jaw** (one jaw) | `FM_Bolt`, `FM_Grip` (grip edge, centered across the jaw), `FM_GripRev` (the reversed grip edge). Each grip sits where the part sits: at the bottom of the face for a seat on the chuck face, or at the inside corner where the face meets a step. Chuck jaws with steps add `FM_Grip2` / `FM_GripRev2` (jaw step 1) and `FM_Grip3` / `FM_GripRev3` (jaw step 2). Their X axes can point any way: the jaw faces from `FM_Bolt` toward `FM_Grip` |
 | **Soft jaw blank** (one jaw) | `FM_Bolt`, `FM_Grip`; also enter the cut opening (spacer width) |
 | **Fixture** (single mount point) | `FM_Mount` where the bottom center of the stock sits, plus `FM_ZP_<pattern>` studs if it goes on a plate |
 
-Vises, chucks and their jaws are matched by the same **Jaw interface** text, for example "6in
-Kurt". Jaws are only offered for a vise or chuck with a matching interface.
+**Clamping ranges** (hard jaws, optional): the range depends on the vise body and the jaws
+together, so Register lists every vise and chuck in the library with the same jaw interface, each
+with a range and a reversed range: the vendor's smallest and largest grip, e.g. `8.3-78` (mm, or
+add `in`). On a chuck it's the diameter. **Any other vise** covers vises not listed (and vises
+registered later). Apply uses the range for the vise and jaws picked, shows it under Jaw opening
+(`✔ KSC3 80-190 + Grip jaw: 0-190 mm`) and won't run outside it. Blank rows aren't checked. Register
+a new vise first, then re-register its jaws to give that pair a range.
+
+Vises and jaws are matched by the same **Jaw interface** name, for example "KSC3 80". 
 
 Notes:
+- **Plates are placed by joint, not by their file origin.** `FM_PlateMount` is joined to a fixed
+  `FM_MachinePos` point in the station container, so a plate modelled Y-up or off-origin still
+  lands right.
+- **Lock every child component to the file's joint origins.** If the joint origins sit in the
+  file's top level but the body is in a child component, that child must be *Ground to Parent*
+  (or jointed to something that is). A free child stays behind when Apply moves the file (on a
+  plate, at OP2/OP3), so the model shows in the wrong place while the joints look right.
+  **Register checks for this** and offers "Lock loose components" (ticked): it grounds them and
+  saves the fixture file as a new version before registering. Apply also warns if one slips by.
+- **Stock mount point** (fixtures): where the bottom center of the stock sits, normally
+  `FM_Mount`. Register and Apply only offer real stock points, never the `FM_ZP_` studs,
+  `FM_PlateMount`, `FM_WCS` or jaw seats.
+- **A joint origin's offsets are measured in its own rotated frame.** A seat 60 mm from the center
+  with its X turned 90° toward the center is offset X = −60 mm, not Y.
+- **Files rigged with the AU2024 framework's names also work** for single-mount fixtures: "Stock
+  Attachment" and "Stock Attachment - Fixturing Assembly" are recognized as stock mounts.
+- **Don't register configuration rows.** Register refuses configured designs. Save the fixture as
+  an ordinary design first and register that.
 
-- **Lock every child component.** If the joint origins are in the file's top level but the body
-  is in a child component, that child must be *Ground to Parent* (or jointed to something that
-  is), or it stays behind when the fixture is moved. **Register checks for this** and offers
-  *Lock loose components*: it grounds the right component and saves a new version first.
-- **A joint origin's offsets are in its own rotated frame.** A seat 60 mm from the center with its
-  X turned 90° toward the center has offset X = −60 mm, not Y.
-- **Files rigged with the AU2024 "Workflow Template" names** ("Stock Attachment" …) are
-  recognized as single-mount fixtures.
-- **Configured designs are refused.** Save the fixture as an ordinary design and register that.
+### Rig Fixture: make the joint origins by clicking
+
+Instead of placing the joint origins above by hand, open the vendor model and run **Rig Fixture**.
+Pick the **Type**, then click:
+
+- **Up**: a flat face that faces up as the fixture sits (models drawn Y-up are fine).
+- **X along**: a straight edge along the fixture's X (jaw travel on a vise). **Flip X** turns it round.
+- The points the type needs. Each can be a face (its center), a hole edge (its center), an edge
+  (its midpoint) or a point. Where up to four are allowed (jaw mounts, a jaw's mounting point) the
+  picks are averaged, so click both screw holes. **Receiver holes** and **Stud holes** are read as
+  52 / 96 mm squares, 4 holes each; plate receivers are named by where they sit (`Center`, `Left`,
+  `Right`, `Front`, `Back`).
+
+Rig makes the joint origins in the file's root, replacing any with the same names, with X set by the
+rules in the table (jaw seats toward the center, jaws from `FM_Bolt` toward `FM_Grip`). When Up isn't
+the file's Z each one hangs off a small hidden `FM rig ...` sketch: keep those. Check the triads,
+save, and run **Register Fixture**.
+
+### Add Stud Pattern: cut the zero-point studs
+
+For a fixture you draw yourself (or stock that mounts straight on a plate): run **Add Stud
+Pattern**, pick the flat face the studs go into, and pick **52 mm (M8)** or **96 mm (M10)**.
+
+| Field | Meaning |
+|---|---|
+| Center | Optional: a point, vertex or circular edge. Default: the face's center of area (its centroid) |
+| X along | Optional: an edge the square's sides run along. Default: the file's X |
+| Rotation | Turns the square about its center from that X (counter-clockwise looking at the face), e.g. 45 deg for a diamond. `FM_ZP` turns with it |
+| Add FM_ZP joint origin | `FM_ZP_52` / `FM_ZP_96` at the pattern center, Z into the part, ready for Register |
+| Hole spec | Counterbore, thread, tap drill, depths (from the face), drill point, chamfer, thread chamfer diameter |
+| Save spec as default | Keep the hole spec for that pattern |
+
+The default spec: 6 mm deep counterbore at 12.025 mm (52) or 16.025 mm (96), a 0.7 mm x 45 deg
+chamfer at the face, M8 18 mm deep in a 20 mm hole (52) or M10 22 mm deep in a 24 mm hole (96),
+140 deg drill point, and a 45 deg chamfer where the tapped hole meets the counterbore floor, out to
+8.5 mm (M8) or 10.5 mm (M10), 0.5 mm over the thread's major diameter (0 for none). It cuts one
+hole feature (4 holes), the chamfers and a cosmetic thread, all named `FM Stud ...`, so you can
+edit them later in the timeline. Fusion's thread sets the bore to
+the thread's minor diameter. The preview shows the holes before you click **Cut holes**.
 
 ## 3. Prepare a job file
 
-- **Stock parameters:** `StockX`, `StockY`, `StockZ` (and `StockRadius` for round bar). `StockY`
-  runs across the jaws. Center the stock sketch on `FM_Stock` so it grows evenly.
-- **`FM_Stock`** (OP1): a joint origin at the **bottom center of the stock**, Z up.
-- **`FM_OP2`** (OP2): a joint origin on the stock, flipped so **Z points down into the part**,
-  offset `-(StockZ - OP2Inset)` from the stock bottom. `OP2Inset` is how far the stock sits in the
-  OP2 jaws.
-- **`FM_OP3`** (OP3): the mirror at the other end, Z offset `OP3Inset`, Z up.
-- **Optional `StockOffsetX`** (`_OP2`, `_OP3`): slides the stock along the jaws without a
-  re-apply.
-- **The part** goes into its own component, jointed to the stock. Use the whole occurrence as
-  every setup's model so "from preceding setup" stock works.
-- **Setups belong to a station by name:** `Op 1…` → OP1, `Op 2…` → OP2, `Op 3…` → OP3. Put
-  `[noFM]` in a setup's name to skip it.
-- **Save** the design before the first Apply. Fusion only accepts referenced components in a
-  saved document.
+The easiest start is a job template set up as below; save it once and copy it for each job.
+
+- **Everything hangs off the stock.** The template has no part: `Main Component / Model Component`
+  is an empty slot whose `FM_Part` point is joined to the stock (`Part in Stock`, offset
+  `PartLift` above the stock bottom). To add the part: activate Model Component, insert the part
+  into it, and run **Orient Part** (or joint the part's bottom center to `FM_Part` by hand: length
+  along X, width along Y, OP1 side up).
+- **Every setup's model is `Model Component:1`** (the whole occurrence, never individual
+  bodies). Then all setups have identical model selections, which "from preceding setup" stock
+  needs, and a part inserted into the slot is picked up by every setup at once. Until a part is
+  in, the face ops (stock only) generate and the adaptive ops error.
+- **Stock parameters:** `StockX`, `StockY`, `StockZ`, `StockRadius` (= `StockX / 2`). Round bar
+  comes from one top-level configuration that suppresses the radius feature; one configuration
+  table in the job file is fine.
+- **`StockOffsetX`** (optional): slides the stock and part along the jaws, + = the vise's +X
+  (the file's +X when the vise isn't turned on its plate). Apply links it into the mount joint,
+  so changing it later moves the stock without a re-apply. On OP2 the same thing is
+  `StockOffsetX_OP2` / `StockOffsetX_OP3` (they move the hanging vise instead). Leave it out and nothing changes.
+- **The stock sketch must be centered on `FM_Stock`** (its rectangle's center pinned to the sketch
+  origin), so the stock grows evenly when `StockX`/`StockY` change.
+- **`StockY` runs across the jaws.** With no rotation, the jaws grip the stock's Y extent, and
+  the grip width is filled from it.
+- **`FM_Stock`** (OP1): a joint origin at the **bottom center of the stock**, Z up. This is what
+  lands on the OP1 jaws.
+- **`FM_OP2`** (OP2): a joint origin on the stock, **flipped so Z points down into the part**,
+  where the soft jaw faces sit. The OP2 stack hangs off this point. It is placed from the
+  **stock top**: Z offset `-(StockZ - OP2Inset)`, where `OP2Inset` is how far the stock sits in
+  the soft jaws (default 5 mm). Changing `StockZ` keeps the inset; changing `OP2Inset` slides the
+  whole OP2 stack. (Its offsets follow its own flipped axes, hence the minus sign.)
+- **`FM_OP3`** (OP3): the mirror of `FM_OP2` at the other end of the stock: Z offset `OP3Inset`
+  up from the stock bottom, Z pointing up into the part. `OP3Inset` is how far the stock sits in
+  the OP3 jaws. Anything other than flipping back and forth is a custom setup: move or turn
+  `FM_OP3` in the job file.
+- **`FM_OP4`, `FM_OP5`, …** (only when the job has more than three setups): one joint origin on
+  the stock per extra station, placed where that op's grip point is, Z pointing up from the jaws
+  into the part, like `FM_OP3`. Its parameters get the station suffix (`FM_GripWidth_OP4`,
+  `StockOffsetX_OP4`, …).
+- **Save** the design. Fusion only accepts referenced components into a saved document.
+- **CAM setups belong to a station by name:** `Op 1…` → OP1, `Op 2…` → OP2, … up to `Op 9…`.
+  Apply sets each setup's fixture to its station's container, and leaves other fixture items you
+  added (clamps, …) alone. Put `[noFM]` in a setup's name to skip it. In a file whose setups have
+  no station in their name, every setup uses OP1.
+- **WCS:** after the first Apply of a station with a plate, pick the setup's WCS from that
+  station's WCS component: origin = joint origin `FM_WCS_OP1` / `FM_WCS_OP2`, Z axis = the cube's
+  face on the plate side, X axis = a side face. Swaps only re-join the WCS component, so the
+  setup's selection survives.
+- **OP2 stock:** "From preceding setup". It stays valid because the part never moves between
+  setups.
+- **Soft jaw cutting:** a separate setup (e.g. "Cut Soft Jaws") with the `FM Soft Jaw` bodies as
+  its model, the vise as its fixture and the station's WCS. Give it no station in its name. Cut
+  the profile into the `FM Soft Jaw` bodies with **Cut Soft Jaw Pocket** (see below).
+- **Soft jaw stock:** with soft jaws, Apply also makes `FM Soft Jaw Stock 1`, `2`, …: uncut copies
+  of the blank, one per jaw, joined bolt to bolt to their jaw so they follow it, and hidden. The
+  soft jaw cutting setup gets them as its stock (stock mode "From solid"), so CAM cuts from the
+  real blank to your profile. They're rebuilt with fresh blanks, and added to existing jaws on
+  the next Apply.
 
 ## 4. Use it
 
@@ -114,40 +243,205 @@ Notes:
 
 | Input | Meaning |
 |---|---|
-| Station | **OP1** (the stack is grounded and the part goes to it) or **OP2** / **OP3** (the stack hangs off `FM_OP2` / `FM_OP3`). Each station keeps its own settings |
-| Workpiece origin | `FM_Stock` (OP1) or `FM_OP2` / `FM_OP3`, prefilled when found |
-| Fixture / vise | pick from the library; `(none)` removes that station's stack |
-| Zero point plate, Plate position, Rotation on plate | the plate, a position with a stud pattern the fixture has, and 0 / 90 / 180 / 270° |
-| Stock mount point | (single-mount fixtures) where the stock sits, normally `FM_Mount` |
-| Jaws, Jaw position, Number of jaws | (vises and chucks) the jaws that fit, the bolt position, and for chucks how many jaws |
-| Orientation | normal or reversed (hard jaws with `FM_GripRev`) |
-| Seat part on | vise: **Jaw step** or **Top of jaw base**; chuck: **Chuck face**, **Jaw step 1** or **Jaw step 2** |
-| Jaw opening | OP1 hard jaws close flush on the stock automatically (they follow `StockY`). OP2 / OP3 hard jaws and soft jaws use the width you enter |
-| Start from new soft jaw blanks | replace cut soft jaws with fresh copies of the blank |
-| X / Y / Z offset, Rotation, Flip | adjustment on top of the seat |
-| Point setups at container | sets each setup's fixture to its station's container |
-| Regenerate toolpaths | regenerates all toolpaths after the change |
+| Number of setups | how many stations this job has, 1–9 (3 by default). Saved in the job's `FM_Setups` parameter when you click OK, so you can also change it under Parameters. A station that already has a stack stays listed when you lower it |
+| Station | **OP1** (the part goes to the fixture; the stack is grounded), **OP2** and later (the fixture comes to the part; the stack hangs off `FM_OP2`, `FM_OP3`, …). Each station keeps its own settings; switching reloads them |
+| Preset | fills in a saved stack in one pick: fixture, plate, plate position and rotation, jaws, jaw position, number of jaws, orientation and seat. Offsets and the jaw opening belong to the part, so they stay as they are. A preset works on any station |
+| Workpiece origin | prefilled with the stored origin, or `FM_Stock` (OP1) / `FM_OP2` (OP2) |
+| Fixture / vise | pick from the library; `(none)` removes that station's stack; `(plate only - one-off fixture)` places just the plate; `(stock on plate - studs in the stock)` seats stock with its own studs in the plate (see below) |
+| Zero point plate | `(no plate)` or a registered plate |
+| Plate position | the plate's positions with a stud pattern this vise has, e.g. `Center (96 mm)` |
+| Rotation on plate | 0 / 90 / 180 / 270° |
+| Machine location | a saved machine location (e.g. *Table*, *TRT*), or leave setups as they are. Right after Apply, the station's setups get that location's **machine**, its **Table Attach Point**, and the plate's `FM_PlateMount` as **Part Attach Point**. Remembered per station and saved in presets |
+| Mount point | (plain fixtures) joint origins of that fixture |
+| Jaws, Jaw position, Orientation, Seat part on | (vises and chucks) jaws that fit; bolt position; normal or reversed (hard jaws); on a vise, **Jaw step** (`FM_Grip` / `FM_GripRev`) or **Top of jaw base** (`FM_BaseTop`); on a chuck, **Chuck face** (`FM_Grip` / `FM_GripRev`), **Jaw step 1** (`FM_Grip2` / `FM_GripRev2`) or **Jaw step 2** (`FM_Grip3` / `FM_GripRev3`) |
+| Number of jaws | (chucks) how many jaws, from the chuck's registered jaw counts. Changing it replaces the jaws and respaces them; the seats live in a small local `FM Chuck Seats` component joined to the chuck |
+| Jaw opening | Every station and jaw kind. **OP1 hard jaws** always close flush on the stock: the field shows the stock width and is locked, and `FM_GripWidth` is set to `StockY` (`StockX` when the stock is turned 90°), so changing the stock or switching to round bar moves the jaws with no re-apply (without `StockX`/`StockY` parameters it is measured at Apply). **OP2/OP3 hard jaws** use the width you enter (`FM_GripWidth_OP2` / `_OP3`), since they grip what the earlier ops left. **Soft jaws** use the cut opening you enter (`FM_JawOpening`, `_OP2`, `_OP3`) |
+| Start from new soft jaw blanks | replaces cut soft jaws with fresh copies of the blank; otherwise they are kept. Soft jaws are local copies, so Get Latest never updates them: after editing a blank, re-register it and Apply with this ticked. It's ticked for you when the blank was re-registered since the jaws were made. Setups that machine the old jaws (their models are the jaw bodies, or they're named "…soft jaw…" and lost their models) are pointed at the new copies |
+| Position stock manually | no stock joint for this station: OP1's stock (or an OP2 / OP3 stack) stays where you move it or joint it yourself, and later Applies and swaps leave it there. For the odd op that isn't a standard setup. Untick and Apply to join it again |
+| X / Y / Z offset, Rotation, Flip | per-job adjustment on top of the seat. On a vise, X runs along the jaw faces and Y toward the part, however the jaw file's `FM_Grip` is turned; on a fixture or chuck they follow the mount point's own axes. Filled from the current joint, so edits you made to the mount joint by hand are kept |
+| Point setups at container | links setups to their station's container, as described above |
+| Regenerate toolpaths | starts regenerating all toolpaths |
+| Save as preset | type a name to save this stack as a preset when you click OK (the same name replaces it) |
 
 What Apply builds for a station with a plate:
 
 ```
-FM Fixture  (OP1)                                FM OP2  (OP2, hangs off the stock)
-├── <plate>    FM_PlateMount → machine position  ├── <plate>
+FM Fixture  (OP1)                      FM OP2  (OP2, nothing grounded)
+├── <plate>    FM_PlateMount → FM_MachinePos     ├── <plate>
 ├── <vise>     FM_ZP_<pattern> → plate receiver  ├── <vise>
 ├── jaws       FM_Bolt → FM_JawSeat_*            ├── FM Soft Jaw 1 / 2 (local copies)
 └── FM OP1 WCS FM_WCS_OP1 → plate FM_WCS         └── FM OP2 WCS
 stock FM_Stock → jaw 1 grip                      jaw 1 grip → stock FM_OP2
 ```
 
-- **WCS:** after the first Apply of a station with a plate, pick each setup's WCS from that
-  station's WCS component (origin `FM_WCS_OP1` / `FM_WCS_OP2`). Swaps keep the selection.
-- **Soft jaws:** cut them in their own setup (e.g. "Cut Soft Jaws", no station in its name) with
-  the `FM Soft Jaw` bodies as the model. Apply also makes hidden `FM Soft Jaw Stock` bodies, the
-  uncut blanks, and sets them as that setup's stock.
+**Don't use Undo to reverse an Apply that involves jaws.** Undo can bring the old jaws back as
+broken references. To go back, select the previous settings and run Apply again. (Undo of a plain
+fixture swap, with no jaws, was tested and works.)
 
-**Register Fixture** adds or updates the active design in the library. **Fixture Library** sets
-the library path, shows each entry's details, opens a fixture's design, removes entries (the
-Fusion file is not touched), and checks that every URN still resolves.
+**One-off fixtures** (used for one job, not worth registering): pick `(plate only - one-off
+fixture)` and a plate. Apply places the plate, its WCS and the machine location as usual, with no
+fixture, jaws or stock joint. Model or insert the one-off fixture yourself, outside the `FM …`
+container, joint the stock to it, and add it to the setups' fixtures (Apply keeps fixture
+selections you added). On OP2 / OP3, move the plate into place along with it; later Applies leave
+it there. If the fixture doesn't use the plate at all, leave the add-in out of that op: `(none)` on
+the station and `[noFM]` in the setup's name.
+
+**Stock on a plate** (studs cut into the stock with **Add Stud Pattern**): pick `(stock on plate -
+studs in the stock)`, the workpiece origin, a plate, a **Plate position** (only receivers that
+match the stock's `FM_ZP_52` / `FM_ZP_96` are listed) and a rotation. Apply places the plate, its
+WCS and the machine location, and joints the stock's stud origin into the receiver, turned by the
+rotation; that joint is the station's `FM Mount`. There are no offsets: the studs fix the
+position. Size Stock and PartLift changes keep it seated. (Tested on OP1.)
+
+**Machine locations** are saved from a setup that is already right: in **Fixture Library**, pick
+the setup under *From setup*, type a name under *New location name* (e.g. "Table"), choose *Save
+machine location from setup* and click OK. It stores the setup's machine and its Table Attach
+Point (a joint origin in that machine's simulation model, found again by its path under the
+Manufacture *Machines* component). Remove one with *Remove machine location*. The machine's
+simulation model must be in the job file (pick that machine in any setup once).
+
+**Presets** (and machine locations) are stored in `fixture_presets.json` next to the library
+file, so a shared library shares them too. Remove one in **Fixture Library** (*Remove preset*). A preset whose
+fixture, plate or jaws was removed from the library tells you so when you pick it.
+
+**Speed:** Apply's message ends with how long it took and which steps were slow, e.g.
+`Took 2.4 s (fixture 1.0, insert jaws 1.0)`. Re-applying with nothing swapped takes well under a
+second; each newly inserted file costs Fusion about 0.8 s (a jaw set counts once, however many
+jaws).
+
+**Fixture Library:** set the library path, share it in the Fusion hub, look at fixture details, open a fixture's design, remove
+an entry (the Fusion file is not touched), remove a preset, or check that every URN still resolves.
+
+### Orient Part
+
+Instead of jointing the part to `FM_Part` by hand: insert the part into Model Component, then run
+**Orient Part**.
+
+| Field | Meaning |
+|---|---|
+| Face | A flat face on the part |
+| Face is | **Sits down on the jaws** (the face goes to the bottom) or **Points up at the spindle** |
+| X along | A straight edge that should run along the stock's X. Optional: the face's longest edge |
+| Turn left / right 90, Flip over | Quarter turns about Z, and turning the part over about X |
+| Size the stock too | Run Size Stock with your saved allowances in the same step (on by default) |
+
+The preview shows the part (and stock) in place. **Place part** moves the part so the bottom
+center of its box sits on `FM_Part`, with the picked edge along X, held by a rigid joint named
+`FM Part` (from the picked face to `FM_Part`, with the offsets and angle it needs). The template's
+`Part in Stock` joint and `PartLift` carry it from there. Joints that
+held the part before are removed (they would pull it back). With a component pattern of the part,
+the first copy is moved and the copies follow. Run it again any time to re-orient.
+
+### Size Stock
+
+**Size Stock** works out `StockX`, `StockY`, `StockZ` and `PartLift` from the part in Model
+Component and writes them as plain values, so you can still type over them in Change Parameters.
+
+| Field | Meaning |
+|---|---|
+| Each side (X/Y) | Stock left beside the part at its widest point, on every side. Default 1 mm |
+| On top (facing) | Stock above the part, faced off in OP1. Default 0.5 mm |
+| Under the part | Stock below the part: what the OP1 jaws hold and OP2 faces off. Sets `PartLift`. Default 6.35 mm (1/4") |
+| Round up to | Round each size up to this step, in inches (type `3 mm` for metric). Default 1/8"; 0 = exact. In Z the extra goes under the part, so the facing stays as set |
+| Keep PartLift | Leave `PartLift` alone: Under the part is ignored and the Z rounding goes on top |
+| Stock shape | Box, Round bar (`StockX` = `StockY` = the diameter) or Dovetail. Starts on what the job uses |
+| Save as default | Keep these allowances for next time (stored with the library presets) |
+
+- The part is measured where it sits, in the stock's own frame (`FM_Stock`), so an off-center part
+  still gets the full side allowance; the stock grows about its center.
+- `StockZ` = part height + top + under, rounded up; `PartLift` = what's left under the part
+  after rounding. The dialog shows both before anything changes.
+- **Round bar** is sized from the part's real outline (its farthest point from the stock's axis),
+  not its bounding box, so a round part isn't oversized. On OK the stock is switched to match: in
+  the job template's configuration table the **Round** row (Round Bar fillet on) or the **Square**
+  row; without a configuration table the Round Bar feature is turned on or off directly.
+- A multi-part setup made with a component pattern in Model Component is sized for one part
+  (the lowest-numbered copy).
+- Run it again after changing the part: it doesn't follow the part on its own.
+
+### Dovetail stock
+
+For parts that OP2 holds on a dovetail fixture: OP1 cuts the dovetail on top of the stock, and
+OP2 starts from the dovetailed stock.
+
+1. **Orient the part upside down for OP1**: with Orient Part, its OP2 top faces the stock bottom.
+2. **Size Stock** with Stock shape = **Dovetail**. Extra fields:
+
+   | Field | Meaning | Default |
+   |---|---|---|
+   | Part to mounting surface | Stock between the part and the dovetail's land (`DovetailGap`) | 3 mm |
+   | Dovetail height | Above the land (`DovetailHeight`) | 2.5 mm |
+   | Facing above dovetail | OP1 facing above the dovetail (`DovetailFacing`); the rounding extra goes here too | 0.5 mm |
+   | Land width | Mounting surface width (`DovetailLand`); Apply on OP2 sets it from the fixture | 24 mm |
+
+   Heights from the stock bottom: OP2 top facing (On top, 0.5 mm = `PartLift`), the part, the gap,
+   the land, the dovetail, then the OP1 facing. `StockZ` is rounded up; `OP2Inset` (stock above
+   the land) is set so `FM_OP2` sits on the land. `StockY` is at least the land plus a side
+   allowance each side.
+3. On OK it adds the `Dovetail*` parameters and builds the dovetailed stock in its own component,
+   **FM Dovetail Stock**, nested inside Main Stock (so it moves with the stock and is copied when
+   Main Stock is patterned). The component is hidden; turn on its light bulb under Stock > Main
+   Stock to see it. It has the land (the face steps down `DovetailRelief` outside it), the 60 deg dovetail
+   (`DovetailWidth` measured at the throat, `DovetailTop` wide at the top, `DovetailToolRadius`
+   left in the throat corners) and the pin slot. Jobs built by an older version, with the dovetail
+   as a body in Main Stock, are moved into the component the next time you run Size Stock with
+   Dovetail. The component is added to OP1's model, so OP1 machines it
+   and OP2 (stock from the previous setup) starts from it.
+4. **Apply on OP2** with a dovetail fixture copies the fixture's throat width, height, land width and
+   pin offset into the job.
+
+Everything is parametric: change `StockX/Y/Z`, `OP2Inset` or any `Dovetail*` parameter and the body
+follows. Choosing Box or Round bar in Size Stock suppresses the dovetail features again.
+
+**Pin slot:** `DovetailPinDia` (4.025 mm, for a 4 mm pin) wide, in from the -Y flank at
+`DovetailPinOffset` (5 mm) from center along X, ending in a half round `DovetailSlotEnd` (0.75 mm)
+past the center line. The entry flares out at `DovetailFlareAngle` (60 deg from the dovetail's outer
+edge) over the last `DovetailFlareDepth` (1.5 mm), and the slot's vertical corners (wall to flare,
+flare to dovetail) are rounded `DovetailSlotRadius` (1 mm). Jobs built before the flare was added
+get the new slot the next time you run Size Stock with Dovetail.
+
+**Shifting the part on the fixture:** `DovetailShift` moves the pin slot and `FM_OP2` together, so the
+part sits that far along the fixture and the pin still fits. Apply's X offset moves the stock without
+moving the slot.
+
+**Register a dovetail fixture:** with Type = Fixture, tick **Holds dovetail stock** and enter its
+throat width, height, land width and pin offset (mm).
+
+### Cut Soft Jaw Pocket
+
+Cuts the part's outline into a station's soft jaws. Apply a soft jaw blank on the station first
+(usually OP2): the jaws stand at the cut opening and the part already sits where that station holds it.
+
+| Field | |
+|---|---|
+| Station | The stations that have soft jaws |
+| Resting face | The part face that sits on the pocket floor. Leave it empty for the part's largest flat face facing the jaws |
+| Grip depth | The pocket floor's depth below the jaw tops. It starts at where the part sits now; change it and the station's stack slides (`OP2Inset` / `OP3Inset`) so the resting face lands on the floor |
+| Clearance across jaws | Added each side in the closing direction (default 0, line to line) |
+| Clearance along jaws | Added each side along the jaws (default 1 mm) |
+| End mill | The end mill that profiles the pocket; the corner reliefs are sized for it (default 1/4"; type `6 mm` for metric; 0 = no reliefs) |
+| Relief overlap | How far the drilled relief reaches past the corner and past the end mill's tangent points (default 0.25 mm) |
+| Below the floor | **Relieve features below the floor** (bosses on the resting side), with a clearance (0.5 mm) and extra depth (0.5 mm) |
+| Save as default | Keeps the clearances, tool and below-the-floor settings for next time |
+
+The result box shows the floor, the stack's move, and how many corner reliefs and relief depths it
+will cut; the preview shows the cut jaws. On **Cut pocket** each jaw gets these timeline features:
+
+- **FM Pocket Floor:** a hidden construction plane at the floor.
+- **FM Pocket** / **FM Pocket Cut:** the part's outline through the grip, cut from the floor up
+  through the jaw tops. The outline is the part's widest section anywhere in the grip, so tapers and
+  undercuts are covered. Every sharp outside corner of the part gets a **drilled relief**: a circle
+  centered on the corner's bisector, inside the pocket, that passes `Relief overlap` past the corner
+  tip and crosses each wall `Relief overlap` past the point where the end mill, profiling the pocket,
+  becomes tangent to that wall. Drill the corners first; the end mill then never runs into a corner
+  with full engagement. For a 1/4" end mill and 0.25 mm the relief is 4.867 mm at a square corner
+  (the result box shows it).
+- **FM Pocket Relief N** / **FM Pocket Relief Cut N:** deeper pockets for part features below the
+  floor, each as deep as its feature plus the extra. Ones that miss the jaws are left out.
+
+Running it again replaces the pocket. The sections are taken from a snapshot of the part, so the
+pocket doesn't follow later part changes: run it again after changing the part. The clearances
+are exact for square sides; on angled or curved sides they're approximate.
 
 ## Limits and notes
 
@@ -158,20 +452,29 @@ Fusion file is not touched), and checks that every URN still resolves.
   If that fails for a reference inside a station container, delete the occurrence and Apply
   again with the same settings.
 - **The machine isn't set by the add-in.** Pick each setup's machine yourself.
-- **One stack per station**, three stations per file.
+- **One stack per station**, up to nine stations per file (`FM_Setups`, 3 by default).
 - If a joint can't be solved, Apply stops with Fusion's message and rolls the whole command back.
 
 ## Layout
 
 ```
-FixtureManager.py / .manifest   add-in entry point
-fm/library.py                   JSON library (no Fusion dependency)
-fm/jawmath.py                   naming, jaw and plate placement math (no Fusion dependency)
-fm/fusion_ops.py                insert / swap / joint / station / WCS / CAM logic
-fm/commands.py                  toolbar commands and dialogs
-fm/updater.py                   publish to / update from GitHub via git
-resources/                      icons (regenerate with tools/make_icons.py)
-tests/                          python3 -m unittest discover tests
+FixtureManager/
+  FixtureManager.py / .manifest   add-in entry point
+  fm/library.py                   JSON library (no Fusion dependency, unit-testable)
+  fm/jawmath.py                   naming, jaw and plate placement math (no Fusion dependency)
+  fm/fusion_ops.py                insert / swap / joint / station / WCS / CAM logic
+  fm/commands.py                  toolbar commands and dialogs
+  fm/updater.py                   publish to / update from GitHub via git (no Fusion dependency)
+  fm/hubsync.py, libmerge.py      shared library in a Fusion hub folder; entry-by-entry merge
+  fm/stockmath.py, stock_ops.py   Size Stock
+  fm/orientmath.py, orient_ops.py Orient Part
+  fm/rigmath.py, rig_ops.py       Rig Fixture
+  fm/studmath.py, stud_ops.py     Add Stud Pattern
+  fm/dovetailmath.py, dovetail_ops.py   dovetail stock
+  fm/softjawmath.py, softjaw_ops.py     Cut Soft Jaw Pocket
+  (the *math.py modules have no Fusion dependency and are unit-tested)
+  resources/                      icons (regenerate with tools/make_icons.py)
+  tests/                          run: python3 -m unittest discover tests
 ```
 
 ## License

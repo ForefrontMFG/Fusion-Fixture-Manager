@@ -12,11 +12,31 @@ import re
 import tempfile
 
 SCHEMA_VERSION = 1
+PRESETS_FILE = 'fixture_presets.json'
+# What a preset remembers: the stack, not the part. Offsets and the jaw opening depend on the
+# part, so they stay as they are in the dialog.
+PRESET_KEYS = ('fixture_urn', 'mount', 'plate_urn', 'plate_position', 'plate_pattern', 'plate_rotation_deg',
+               'jaws_urn', 'jaw_position', 'jaw_count', 'reversed', 'seat', 'location')
+# A machine location: a CAM machine and the joint origin in its simulation model that a plate
+# sits on (the setup's Table Attach Point). Saved from a setup that is already right.
+LOCATION_KEYS = ('machine_id', 'machine_name', 'attach_path', 'attach_name')
 
 _ADDIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(_ADDIN_DIR, 'config.json')
 DEFAULT_LIBRARY_PATH = os.path.join(
     os.path.expanduser('~'), 'Documents', 'FixtureManager', 'fixture_library.json')
+
+
+# Called after this PC saves the library or presets (the shared hub library uploads then).
+on_saved = []
+
+
+def _notify_saved():
+    for fn in list(on_saved):
+        try:
+            fn()
+        except Exception:
+            pass
 
 
 def _atomic_write_json(path, data):
@@ -66,20 +86,38 @@ class FixtureLibrary(object):
     def __init__(self, path=None):
         self.path = path or library_path()
         self.fixtures = {}
+        self.presets = {}
+        self.locations = {}
+        self.settings = {}
         self.load()
+
+    @property
+    def presets_path(self):
+        """Presets live in their own file next to the library, so a copy of the add-in that
+        doesn't know about them can still save the library without losing them."""
+        return os.path.join(os.path.dirname(self.path), PRESETS_FILE)
 
     def load(self):
         self.fixtures = {}
-        if not os.path.exists(self.path):
-            return
-        with open(self.path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        if data.get('version', 1) > SCHEMA_VERSION:
-            raise ValueError('Library file was written by a newer Fixture Manager: ' + self.path)
-        self.fixtures = data.get('fixtures', {})
+        self.presets = {}
+        self.locations = {}
+        self.settings = {}
+        if os.path.exists(self.path):
+            with open(self.path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if data.get('version', 1) > SCHEMA_VERSION:
+                raise ValueError('Library file was written by a newer Fixture Manager: ' + self.path)
+            self.fixtures = data.get('fixtures', {})
+        if os.path.exists(self.presets_path):
+            with open(self.presets_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            self.presets = data.get('presets', {})
+            self.locations = data.get('locations', {})
+            self.settings = data.get('settings', {})
 
     def save(self):
         _atomic_write_json(self.path, {'version': SCHEMA_VERSION, 'fixtures': self.fixtures})
+        _notify_saved()
 
     # --- queries
 
@@ -118,7 +156,7 @@ class FixtureLibrary(object):
         if source:
             entry['source'] = dict(source)
         # Kind-specific fields: kind, jaw_interface, clamping, positions, reversible,
-        # cut_opening_cm. Keys set to None are removed (e.g. a vise re-registered as a fixture).
+        # cut_opening_cm, clamp_range_cm (see jawmath.clamp_range). Keys set to None are removed (e.g. a vise re-registered as a fixture).
         for key, value in (extra or {}).items():
             if value is None:
                 entry.pop(key, None)
@@ -129,6 +167,92 @@ class FixtureLibrary(object):
 
     def remove(self, urn):
         return self.fixtures.pop(urn, None) is not None
+
+    # --- presets: a whole station setup saved under a name, applied in one pick
+
+    def preset_names(self):
+        return sorted(self.presets, key=str.lower)
+
+    def save_preset(self, name, settings):
+        """Store `settings` (see PRESET_KEYS) under `name`, replacing a preset of that name, and
+        write the presets file."""
+        name = name.strip()
+        if not name:
+            raise ValueError('A preset needs a name.')
+        preset = {k: settings.get(k) for k in PRESET_KEYS if settings.get(k) is not None}
+        preset['updated'] = datetime.datetime.now().isoformat(timespec='seconds')
+        self.presets[name] = preset
+        self._save_presets()
+        return preset
+
+    def _save_presets(self):
+        _atomic_write_json(self.presets_path, {'version': SCHEMA_VERSION, 'presets': self.presets,
+                                               'locations': self.locations, 'settings': self.settings})
+        _notify_saved()
+
+    def remove_preset(self, name):
+        if self.presets.pop(name, None) is None:
+            return False
+        self._save_presets()
+        return True
+
+    # --- machine locations (see LOCATION_KEYS)
+
+    def stock_rule(self):
+        """The saved stock sizing rule (side_cm, top_cm, round_cm), or None."""
+        return self.settings.get('stock_rule')
+
+    def save_stock_rule(self, rule):
+        self.settings['stock_rule'] = dict(rule)
+        self._save_presets()
+
+    def stud_spec(self):
+        """Saved stud hole specs by pattern ({'52': {...}, '96': {...}}, mm and degrees), or None."""
+        return self.settings.get('stud_spec')
+
+    def save_stud_spec(self, pattern, spec):
+        saved = dict(self.settings.get('stud_spec') or {})
+        saved[pattern] = dict(spec)
+        self.settings['stud_spec'] = saved
+        self._save_presets()
+
+    def soft_jaw_rule(self):
+        """Saved soft jaw pocket defaults (see softjawmath.DEFAULTS), or None."""
+        return self.settings.get('soft_jaw')
+
+    def save_soft_jaw_rule(self, rule):
+        self.settings['soft_jaw'] = dict(rule)
+        self._save_presets()
+
+    def location_names(self):
+        return sorted(self.locations, key=str.lower)
+
+    def save_location(self, name, location):
+        name = name.strip()
+        if not name:
+            raise ValueError('A machine location needs a name, e.g. "Table" or "TRT".')
+        missing = [k for k in LOCATION_KEYS if not location.get(k)]
+        if missing:
+            raise ValueError('Machine location is missing ' + ', '.join(missing) + '.')
+        loc = {k: location[k] for k in LOCATION_KEYS}
+        loc['updated'] = datetime.datetime.now().isoformat(timespec='seconds')
+        self.locations[name] = loc
+        self._save_presets()
+        return loc
+
+    def remove_location(self, name):
+        if self.locations.pop(name, None) is None:
+            return False
+        self._save_presets()
+        return True
+
+    def preset_problems(self, preset):
+        """Library entries a preset names that are gone (re-registered files keep their URN)."""
+        missing = []
+        for key, label in (('fixture_urn', 'fixture'), ('plate_urn', 'plate'), ('jaws_urn', 'jaws')):
+            if preset.get(key) and preset[key] not in self.fixtures:
+                missing.append(label)
+        return missing
 
     # --- kinds
 
@@ -276,6 +400,21 @@ def describe(entry, units_label='mm', cm_to_units=10.0):
             ', '.join(str(n) for n in entry.get('jaw_counts') or []) or '-'))
     if kind == 'hard_jaw':
         lines.append('Reversible: ' + ('yes' if entry.get('reversible') else 'no (no FM_GripRev)'))
+        ranges = entry.get('clamp_range_cm') or {}
+
+        def pair(d):
+            return ', '.join('{} {}-{} mm'.format(key, '{:g}'.format(round(d[key][0] * 10, 4)),
+                                                  '{:g}'.format(round(d[key][1] * 10, 4)))
+                             for key in ('normal', 'reversed') if d.get(key))
+        for row in sorted((ranges.get('by_vise') or {}).values(), key=lambda r: r.get('name', '')):
+            lines.append('Clamping range on {}: {}'.format(row.get('name', '?'), pair(row)))
+        if pair(ranges):
+            lines.append('Clamping range{}: {}'.format(' on other vises' if ranges.get('by_vise') else '',
+                                                       pair(ranges)))
+    if entry.get('dovetail'):
+        d = entry['dovetail']
+        lines.append('Dovetail: throat {width_mm:g} mm, height {height_mm:g} mm, land {land_mm:g} mm, '
+                     'pin {pin_offset_mm:g} mm from center'.format(**d))
     if kind in ('hard_jaw', 'soft_jaw') and entry.get('metadata', {}).get('grip_local_cm'):
         lines.append('Grips: ' + ', '.join(sorted(entry['metadata']['grip_local_cm'])))
     if kind == 'plate':

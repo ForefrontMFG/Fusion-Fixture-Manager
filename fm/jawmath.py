@@ -118,6 +118,61 @@ def parse_jaw_counts(text):
     return sorted(out)
 
 
+_RANGE_RE = re.compile(r'^\s*(\d+(?:\.\d*)?|\.\d+)\s*(?:-|to)\s*(\d+(?:\.\d*)?|\.\d+)\s*(mm|in|"|cm)?\s*$',
+                       re.IGNORECASE)
+_RANGE_UNIT_CM = {'mm': 0.1, 'cm': 1.0, 'in': 2.54, '"': 2.54}
+
+
+def parse_clamp_range(text):
+    """A jaw set's clamping range as the vendor gives it, '8.3-78' (mm unless it says in / " /
+    cm), -> [min_cm, max_cm]. Empty text -> None. Raises ValueError for anything else."""
+    if not (text or '').strip():
+        return None
+    m = _RANGE_RE.match(text)
+    if not m:
+        raise ValueError('Write the range as min-max, e.g. "8.3-78" (mm) or "0.5-3 in".')
+    lo, hi = float(m.group(1)), float(m.group(2))
+    if lo >= hi:
+        raise ValueError('The range\'s first number must be the smaller one.')
+    k = _RANGE_UNIT_CM[(m.group(3) or 'mm').lower()]
+    return [lo * k, hi * k]
+
+
+def format_clamp_range(rng):
+    """[min_cm, max_cm] -> '8.3-78' (mm), the form parse_clamp_range reads back."""
+    return '' if not rng else '{:g}-{:g}'.format(round(rng[0] * 10, 4), round(rng[1] * 10, 4))
+
+
+def clamp_range(jaw_entry, reversed_, vise_urn=None):
+    """The range these jaws grip (normal or reversed) and where it came from: the range entered for
+    this vise + jaw pair first, then the jaws' "any vise" range. ([min_cm, max_cm] or None, bool
+    for_this_vise). A jaw's clamp_range_cm is
+        {'normal': [..], 'reversed': [..], 'by_vise': {vise_urn: {'normal': [..], 'reversed': [..]}}}
+    where normal/reversed at the top are the "any vise" ranges."""
+    ranges = (jaw_entry or {}).get('clamp_range_cm') or {}
+    key = 'reversed' if reversed_ else 'normal'
+    pair = ((ranges.get('by_vise') or {}).get(vise_urn) or {}).get(key) if vise_urn else None
+    if pair:
+        return pair, True
+    return ranges.get(key), False
+
+
+def clamp_problem(jaw_entry, reversed_, width_cm, vise_entry=None):
+    """Why these jaws can't grip `width_cm` (normal or reversed) on this vise, or None when they
+    can, or when no range is registered for it."""
+    rng, own = clamp_range(jaw_entry, reversed_, (vise_entry or {}).get('urn'))
+    if not rng or rng[0] - 1e-6 <= width_cm <= rng[1] + 1e-6:
+        return None
+    return '{:g} mm is outside the {} clamping range of {} ({} mm).'.format(
+        round(width_cm * 10, 3), 'reversed' if reversed_ else 'normal', clamp_pair_name(jaw_entry, vise_entry, own),
+        format_clamp_range(rng))
+
+
+def clamp_pair_name(jaw_entry, vise_entry, own):
+    jaw = (jaw_entry or {}).get('name', 'these jaws')
+    return '{} + {}'.format(vise_entry.get('name', 'this vise'), jaw) if own and vise_entry else jaw
+
+
 def plate_positions(keys):
     """{position: {pattern: key}} for a plate's receivers, positions in name order."""
     out = {}
@@ -260,6 +315,21 @@ def mount_offset_exprs(half_expr, delta):
     return x, y
 
 
+def offset_turn(delta, reversed_):
+    """How far a vise's offset frame (X along the jaw faces, Y toward the part) is turned from the
+    mount joint's own X/Y, which follow FM_Grip's axes. `delta` is the into-the-part direction
+    measured from FM_Grip's X (see mount_offset_exprs). Hand-rigged jaws have FM_Grip X along the
+    face (delta 90 deg): no turn, so their offsets read as they always have. Rig makes FM_Grip X
+    point into the part (delta 0): a quarter turn. Reversed jaws keep the normal frame."""
+    return wrap(delta - math.pi / 2 - (math.pi if reversed_ else 0.0))
+
+
+def offsets_in_joint(x_cm, y_cm, turn):
+    """The Apply dialog's X/Y offsets (vise frame) as the mount joint's X/Y offsets."""
+    c, s = math.cos(turn), math.sin(turn)
+    return c * x_cm - s * y_cm, s * x_cm + c * y_cm
+
+
 def slide_to_center_gap(center_x, grip_x, half_gap):
     """Slide that puts the grip face `half_gap` short of the center (both measured along the
     seat's X axis): grip_x + slide = center_x - half_gap."""
@@ -316,7 +386,27 @@ def blank_is_stale(jaw_state, entry):
     return made is not None and now is not None and made != now
 
 
+# Stations (fixture stacks) per job file: OP1 .. OP<n>, set per job, 3 unless the job says.
+DEFAULT_STATIONS = 3
+MAX_STATIONS = 9
+
+
+def station_names(count, used=()):
+    """['OP1', ..., 'OP<count>'], count clamped to 1..MAX_STATIONS, and never fewer than the
+    highest station in `used` (one that already has a stack in the file)."""
+    try:
+        n = int(round(float(count)))
+    except (TypeError, ValueError):
+        n = DEFAULT_STATIONS
+    n = max(1, min(MAX_STATIONS, n))
+    for st in used:
+        m = re.match(r'OP([1-9])$', st or '')
+        if m:
+            n = max(n, int(m.group(1)))
+    return ['OP{}'.format(i) for i in range(1, n + 1)]
+
+
 def setup_station(name):
-    """'OP1' / 'OP2' / 'OP3' from a CAM setup name such as 'Op 1', 'OP2 Finish', 'op-3'; else None."""
-    m = re.search(r'\bop[\s_-]*([123])(?!\d)', name, re.IGNORECASE)
+    """'OP1' .. 'OP9' from a CAM setup name such as 'Op 1', 'OP2 Finish', 'op-4'; else None."""
+    m = re.search(r'\bop[\s_-]*([1-9])(?!\d)', name, re.IGNORECASE)
     return 'OP' + m.group(1) if m else None

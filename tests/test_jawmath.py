@@ -123,9 +123,79 @@ class JawMathTests(unittest.TestCase):
 
     def test_setup_station_from_name(self):
         for name, want in (('Op 1', 'OP1'), ('OP2 Finish', 'OP2'), ('op-2', 'OP2'), ('Op_1 Rough', 'OP1'),
-                           ('Op 3', 'OP3'), ('OP3 Chamfer', 'OP3'), ('Op 4', None),
-                           ('Cut Soft Jaws', None), ('Op 12', None), ('Setup1', None), ('Shop 1', None)):
+                           ('Op 3', 'OP3'), ('OP3 Chamfer', 'OP3'), ('Op 4', 'OP4'), ('op-9 Deburr', 'OP9'),
+                           ('Op 0', None), ('Cut Soft Jaws', None), ('Op 12', None), ('Setup1', None),
+                           ('Shop 1', None)):
             self.assertEqual(jm.setup_station(name), want, name)
+
+    def test_parse_clamp_range(self):
+        self.assertEqual([round(v, 4) for v in jm.parse_clamp_range('8.3-78')], [0.83, 7.8])
+        self.assertEqual([round(v, 4) for v in jm.parse_clamp_range(' 30 to 120 mm ')], [3.0, 12.0])
+        self.assertEqual([round(v, 4) for v in jm.parse_clamp_range('.5-3 in')], [1.27, 7.62])
+        self.assertEqual([round(v, 4) for v in jm.parse_clamp_range('1-2"')], [2.54, 5.08])
+        self.assertIsNone(jm.parse_clamp_range('  '))
+        for bad in ('78', '78-8.3', 'A 8.3-78', '8.3-78 ft'):
+            with self.assertRaises(ValueError, msg=bad):
+                jm.parse_clamp_range(bad)
+        self.assertEqual(jm.format_clamp_range(jm.parse_clamp_range('8.3-78')), '8.3-78')
+
+    def test_clamp_problem(self):
+        jaw = {'name': 'Vasto OD', 'clamp_range_cm': {'normal': [3.0, 12.0], 'reversed': [6.0, 15.0]}}
+        self.assertIsNone(jm.clamp_problem(jaw, False, 8.89))
+        self.assertIsNone(jm.clamp_problem(jaw, False, 12.0))  # the ends count
+        self.assertIn('130 mm is outside the normal clamping range', jm.clamp_problem(jaw, False, 13.0))
+        self.assertIsNone(jm.clamp_problem(jaw, True, 13.0))
+        self.assertIn('reversed', jm.clamp_problem(jaw, True, 5.0))
+        # No range registered (or none for that orientation): nothing to check.
+        self.assertIsNone(jm.clamp_problem({'name': 'x'}, False, 99.0))
+        self.assertIsNone(jm.clamp_problem({'clamp_range_cm': {'normal': [3.0, 12.0]}}, True, 99.0))
+
+    def test_clamp_range_per_vise(self):
+        long_v = {'urn': 'urn:190', 'name': 'KSC3 80-190'}
+        short_v = {'urn': 'urn:125', 'name': 'KSC3 80-125'}
+        other = {'urn': 'urn:x', 'name': 'Other'}
+        jaw = {'name': 'Grip jaw', 'clamp_range_cm': {
+            'normal': [0.5, 10.0],
+            'by_vise': {'urn:190': {'normal': [0.0, 19.0], 'reversed': [6.0, 25.0]},
+                        'urn:125': {'normal': [0.0, 12.5]}}}}
+        self.assertEqual(jm.clamp_range(jaw, False, 'urn:190'), ([0.0, 19.0], True))
+        self.assertEqual(jm.clamp_range(jaw, False, 'urn:x'), ([0.5, 10.0], False))    # any vise
+        self.assertEqual(jm.clamp_range(jaw, True, 'urn:125'), (None, False))          # nothing reversed
+        self.assertIsNone(jm.clamp_problem(jaw, False, 15.0, long_v))
+        problem = jm.clamp_problem(jaw, False, 15.0, short_v)
+        self.assertIn('KSC3 80-125 + Grip jaw', problem)
+        self.assertIn('(0-125 mm)', problem)
+        self.assertIn('outside the normal clamping range of Grip jaw (5-100', jm.clamp_problem(jaw, False, 15.0, other))
+        self.assertIsNone(jm.clamp_problem(jaw, True, 99.0, short_v))
+
+    def test_offsets_follow_the_vise_not_the_grip_axes(self):
+        half = math.pi / 2
+        # Hand-rigged jaw (FM_Grip X along the face, part at +Y): no turn, either orientation.
+        self.assertAlmostEqual(jm.offset_turn(half, False), 0.0)
+        self.assertAlmostEqual(abs(jm.offset_turn(-half, True)), 0.0)
+        # Rigged jaw (FM_Grip X into the part): X along the face becomes the joint's -Y.
+        turn = jm.offset_turn(0.0, False)
+        x, y = jm.offsets_in_joint(1.0, 0.0, turn)
+        self.assertAlmostEqual(x, 0.0)
+        self.assertAlmostEqual(y, -1.0)
+        # Y (toward the part) becomes the joint's X, the direction the auto centering uses.
+        x, y = jm.offsets_in_joint(0.0, 1.0, turn)
+        self.assertAlmostEqual(x, 1.0)
+        self.assertAlmostEqual(y, 0.0)
+        # Reading back turns the other way.
+        back = jm.offsets_in_joint(*jm.offsets_in_joint(2.0, 3.0, turn), -turn)
+        self.assertAlmostEqual(back[0], 2.0)
+        self.assertAlmostEqual(back[1], 3.0)
+
+    def test_station_names(self):
+        self.assertEqual(jm.station_names(3), ['OP1', 'OP2', 'OP3'])
+        self.assertEqual(jm.station_names(5.0), ['OP1', 'OP2', 'OP3', 'OP4', 'OP5'])
+        # Clamped to 1..MAX_STATIONS; junk falls back to the default.
+        self.assertEqual(jm.station_names(0), ['OP1'])
+        self.assertEqual(len(jm.station_names(40)), jm.MAX_STATIONS)
+        self.assertEqual(len(jm.station_names(None)), jm.DEFAULT_STATIONS)
+        # A station that already has a stack is never dropped by a lower count.
+        self.assertEqual(jm.station_names(2, ['OP1', 'OP4']), ['OP1', 'OP2', 'OP3', 'OP4'])
 
     def test_grip_width_follows_rotation(self):
         # StockY runs across the jaws with no rotation (the shop's convention).

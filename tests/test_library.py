@@ -45,6 +45,62 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.pick_default_mount(['Base']), 'Base')
         self.assertEqual(library.pick_default_mount([]), '')
 
+    def test_presets_round_trip_in_their_own_file(self):
+        lib = library.FixtureLibrary(self.path)
+        lib.upsert('urn:v', 'Vise', extra={'kind': 'vise'})
+        lib.upsert('urn:j', 'Jaw', extra={'kind': 'hard_jaw'})
+        lib.save()
+        lib.save_preset(' 52 FWD ', {'fixture_urn': 'urn:v', 'jaws_urn': 'urn:j', 'jaw_position': 'A',
+                                     'reversed': False, 'seat': 'step', 'jaw_count': None, 'x_offset_cm': 3})
+        again = library.FixtureLibrary(self.path)
+        self.assertEqual(again.preset_names(), ['52 FWD'])
+        preset = again.presets['52 FWD']
+        self.assertNotIn('jaw_count', preset)  # None isn't stored
+        self.assertNotIn('x_offset_cm', preset)  # offsets belong to the part, not the preset
+        self.assertEqual(again.preset_problems(preset), [])
+        # Saving the library (e.g. from an older add-in) leaves the presets file alone.
+        again.save()
+        self.assertEqual(library.FixtureLibrary(self.path).preset_names(), ['52 FWD'])
+        again.remove('urn:j')
+        self.assertEqual(again.preset_problems(preset), ['jaws'])
+        self.assertTrue(again.remove_preset('52 FWD'))
+        self.assertEqual(library.FixtureLibrary(self.path).preset_names(), [])
+        with self.assertRaises(ValueError):
+            again.save_preset('  ', {'fixture_urn': 'urn:v'})
+
+    def test_machine_locations_share_the_presets_file(self):
+        lib = library.FixtureLibrary(self.path)
+        lib.save_preset('P', {'fixture_urn': 'urn:v', 'location': 'Table'})
+        loc = {'machine_id': 'm1', 'machine_name': 'VF2', 'attach_path': 'Machines:1+M:1+Riser:1',
+               'attach_name': 'Joint Origin1'}
+        lib.save_location(' Table ', loc)
+        again = library.FixtureLibrary(self.path)
+        self.assertEqual(again.location_names(), ['Table'])
+        self.assertEqual(again.locations['Table']['attach_name'], 'Joint Origin1')
+        self.assertEqual(again.presets['P']['location'], 'Table')  # both kept in one file
+        with self.assertRaises(ValueError):
+            again.save_location('TRT', dict(loc, attach_path=''))
+        self.assertTrue(again.remove_location('Table'))
+        self.assertEqual(library.FixtureLibrary(self.path).location_names(), [])
+
+    def test_stock_rule_survives_other_saves(self):
+        lib = library.FixtureLibrary(self.path)
+        self.assertIsNone(lib.stock_rule())
+        lib.save_stock_rule({'side_cm': 0.1, 'top_cm': 0.05, 'round_cm': 0.0})
+        again = library.FixtureLibrary(self.path)
+        again.save_preset('P', {'fixture_urn': 'urn:v'})       # rewrites the presets file
+        self.assertEqual(library.FixtureLibrary(self.path).stock_rule()['top_cm'], 0.05)
+
+
+class DescribeTests(unittest.TestCase):
+    def test_clamp_ranges_per_vise(self):
+        entry = {'kind': 'hard_jaw', 'name': 'Grip', 'reversible': True, 'clamp_range_cm': {
+            'normal': [0.5, 10.0],
+            'by_vise': {'urn:190': {'name': 'KSC3 80-190', 'normal': [0.0, 19.0], 'reversed': [6.0, 25.0]}}}}
+        text = library.describe(entry)
+        self.assertIn('Clamping range on KSC3 80-190: normal 0-190 mm, reversed 60-250 mm', text)
+        self.assertIn('Clamping range on other vises: normal 5-100 mm', text)
+
 
 class NamingTests(unittest.TestCase):
     def test_framework_names_classify(self):
@@ -61,7 +117,7 @@ class NamingTests(unittest.TestCase):
         # Seen live: framework-style file whose joint origins are generically named.
         self.assertEqual(library.role_of('Jaw Attachment 1:1/Jaw Origin'), 'jaw')
         self.assertEqual(library.role_of('Zero Point Attachment:2/Joint Origin1'), 'zero_point')
-        self.assertIsNone(library.role_of('Vise:1/Body:1/Joint Origin3'))
+        self.assertIsNone(library.role_of('Makro77-160:1/48077-7720:1/Joint Origin3'))
         # A joint origin's own name still wins over its container's.
         self.assertEqual(library.role_of('Jaw Attachment 1:1/Stock Attachment'), 'stock')
 
