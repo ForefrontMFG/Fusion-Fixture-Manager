@@ -250,5 +250,45 @@ class LibraryKindTests(unittest.TestCase):
         self.assertIn('Kind: fixture', library.describe(self.lib.get('x')))
 
 
+
+class LooseGroupsTest(unittest.TestCase):
+    @staticmethod
+    def pieces(**locked):
+        return {k.replace('__', '+'): {'locked': v, 'bodies': k != 'Fix'} for k, v in locked.items()}
+
+    def test_loose_pieces_inside_a_locked_component(self):
+        # Outer component grounded, nothing inside it is: each loose piece is reported.
+        p = self.pieces(Fix=True, Fix__Base=False, Fix__Clamp=False)
+        self.assertEqual(jm.loose_groups(p, []), ['Fix+Base', 'Fix+Clamp'])
+        # A rigid group holds them to each other, not to the file: one to lock.
+        group = [('Fix+Base', 'Fix+Clamp', False)]
+        self.assertEqual(len(jm.loose_groups(p, group)), 1)
+        # Base grounded, the clamp follows through the group.
+        p = self.pieces(Fix=True, Fix__Base=True, Fix__Clamp=False)
+        self.assertEqual(jm.loose_groups(p, group), [])
+        self.assertEqual(jm.loose_groups(p, []), ['Fix+Clamp'])
+
+    def test_locked_inside_a_loose_component_locks_the_outer_one(self):
+        p = self.pieces(Fix=False, Fix__Base=True)
+        self.assertEqual(jm.loose_groups(p, []), ['Fix'])
+
+    def test_loose_inside_loose_lists_both(self):
+        p = self.pieces(Fix=False, Fix__Base=False)
+        self.assertEqual(jm.loose_groups(p, []), ['Fix+Base', 'Fix'])
+        self.assertFalse(p['Fix']['locked'])     # the caller's data is left alone
+
+    def test_jointed_base_is_the_one_to_lock(self):
+        p = self.pieces(Clamp=False, Base=False)
+        self.assertEqual(jm.loose_groups(p, [('Clamp', 'Base', True)]), ['Base'])
+        self.assertEqual(jm.loose_groups(p, [('Clamp', 'Base', True), ('Base', '', True)]), [])
+
+    def test_empty_components_are_ignored(self):
+        self.assertEqual(jm.loose_groups({'Fix': {'locked': False, 'bodies': False}}, []), [])
+
+    def test_link_into_a_linked_file_counts_for_the_file(self):
+        p = self.pieces(Vise=False)
+        self.assertEqual(jm.loose_groups(p, [('Vise+Body', '', False)]), [])
+
+
 if __name__ == '__main__':
     unittest.main()

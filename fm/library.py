@@ -387,7 +387,7 @@ def describe(entry, units_label='mm', cm_to_units=10.0):
     for role in sorted(roles):
         lines.append('  {}: {}'.format(role, ', '.join(roles[role])))
     kind = entry.get('kind') or 'fixture'
-    lines.insert(2, 'Kind: ' + kind.replace('_', ' '))
+    lines.insert(2, 'Kind: ' + ('dovetail fixture' if entry.get('dovetail') else kind.replace('_', ' ')))
     if entry.get('jaw_interface'):
         lines.append('Jaw interface: ' + entry['jaw_interface'])
     if kind == 'vise':

@@ -124,7 +124,8 @@ Notes:
   lands right.
 - **Lock every child component to the file's joint origins.** If the joint origins sit in the
   file's top level but the body is in a child component, that child must be *Ground to Parent*
-  (or jointed to something that is). A free child stays behind when Apply moves the file (on a
+  (or jointed to something that is). That goes for every level: grounding an outer component
+  doesn't hold the loose pieces inside it. A free child stays behind when Apply moves the file (on a
   plate, at OP2/OP3), so the model shows in the wrong place while the joints look right.
   **Register checks for this** and offers "Lock loose components" (ticked): it grounds them and
   saves the fixture file as a new version before registering. Apply also warns if one slips by.
@@ -148,13 +149,29 @@ Pick the **Type**, then click:
 - The points the type needs. Each can be a face (its center), a hole edge (its center), an edge
   (its midpoint) or a point. Where up to four are allowed (jaw mounts, a jaw's mounting point) the
   picks are averaged, so click both screw holes. **Receiver holes** and **Stud holes** are read as
-  52 / 96 mm squares, 4 holes each; plate receivers are named by where they sit (`Center`, `Left`,
+  52 / 96 mm squares, 4 holes each; any wall, chamfer or edge of a hole works, and the
+  point goes on the face the hole opens onto; plate receivers are named by where they sit (`Center`, `Left`,
   `Right`, `Front`, `Back`).
 
 Rig makes the joint origins in the file's root, replacing any with the same names, with X set by the
 rules in the table (jaw seats toward the center, jaws from `FM_Bolt` toward `FM_Grip`). When Up isn't
 the file's Z each one hangs off a small hidden `FM rig ...` sketch: keep those. Check the triads,
 save, and run **Register Fixture**.
+
+#### Dovetail fixtures
+
+Pick the type **Dovetail fixture** instead of Fixture. It measures what the add-in needs:
+
+| Pick | Gives |
+|---|---|
+| Top face | Up, the height of `FM_Mount` and the **Land width** (the whole top, even when it's split) |
+| Dovetail flanks | The two angled faces: the **Throat width** where they meet the top, and the center line |
+| Pin hole (optional) | The **Pin offset**. X points at the pin, so the stock's pin slot lands on it |
+| Stud holes (optional) | `FM_ZP_52` / `FM_ZP_96`, and the center along the dovetail |
+
+The sizes fill in as you pick and you can change them; **Height** (the dovetail above the top face) is
+typed. Model the clamp where it holds the dovetail, or the width is off. The sizes are kept in the
+fixture file, and **Register Fixture** fills them in for you.
 
 ### Add Stud Pattern: cut the zero-point studs
 
@@ -319,16 +336,22 @@ Instead of jointing the part to `FM_Part` by hand: insert the part into Model Co
 
 | Field | Meaning |
 |---|---|
+| Orient by | **A flat face**, or **Round sections / axes** when no flat face points towards the top or bottom |
 | Face | A flat face on the part |
 | Face is | **Sits down on the jaws** (the face goes to the bottom) or **Points up at the spindle** |
-| X along | A straight edge that should run along the stock's X. Optional: the face's longest edge |
+| X along | A straight edge that should run along the stock's X. Optional: the face's longest edge. Leave it empty on a round part: a round face has no straight edge, so X comes from the part's own axes (Turn left / right 90 still work) |
+| First axis | (Round sections) A round face, circular edge or side face on the part. It is held exactly |
+| Second axis | (Round sections) Another round face, or an edge, flat face, sketch line or construction axis. Optional: the part's own axes |
+| ... axis is | **Runs along X**, **Runs along Y** or **Points up (Z)**. For two round sections at 90 deg that both lie flat, use X for one and Y for the other |
 | Turn left / right 90, Flip over | Quarter turns about Z, and turning the part over about X |
 | Size the stock too | Run Size Stock with your saved allowances in the same step (on by default) |
+| Turn off dovetail stock | Only shown when the job has dovetail stock switched on. Ticked by default: the stock goes back to a box or round bar. Untick it to keep the dovetail when re-orienting; the stock is then not resized |
 
 The preview shows the part (and stock) in place. **Place part** moves the part so the bottom
 center of its box sits on `FM_Part`, with the picked edge along X, held by a rigid joint named
 `FM Part` (from the picked face to `FM_Part`, with the offsets and angle it needs). The template's
-`Part in Stock` joint and `PartLift` carry it from there. Joints that
+`Part in Stock` joint and `PartLift` carry it from there. A round section that lies flat is
+held on a joint origin named `Part Side Mount`, made at `FM_Part` in Model Component. Joints that
 held the part before are removed (they would pull it back). With a component pattern of the part,
 the first copy is moved and the copies follow. Run it again any time to re-orient.
 
@@ -344,7 +367,7 @@ Component and writes them as plain values, so you can still type over them in Ch
 | Under the part | Stock below the part: what the OP1 jaws hold and OP2 faces off. Sets `PartLift`. Default 6.35 mm (1/4") |
 | Round up to | Round each size up to this step, in inches (type `3 mm` for metric). Default 1/8"; 0 = exact. In Z the extra goes under the part, so the facing stays as set |
 | Keep PartLift | Leave `PartLift` alone: Under the part is ignored and the Z rounding goes on top |
-| Stock shape | Box, Round bar (`StockX` = `StockY` = the diameter) or Dovetail. Starts on what the job uses |
+| Stock shape | Box, Round bar (`StockX` = `StockY` = the diameter), Dovetail or Dovetail on round bar. Starts on what the job uses |
 | Save as default | Keep these allowances for next time (stored with the library presets) |
 
 - The part is measured where it sits, in the stock's own frame (`FM_Stock`), so an off-center part
@@ -365,27 +388,32 @@ For parts that OP2 holds on a dovetail fixture: OP1 cuts the dovetail on top of 
 OP2 starts from the dovetailed stock.
 
 1. **Orient the part upside down for OP1**: with Orient Part, its OP2 top faces the stock bottom.
-2. **Size Stock** with Stock shape = **Dovetail**. Extra fields:
+2. **Size Stock** with Stock shape = **Dovetail**, or **Dovetail on round bar** (same profile, with
+   every cut running out to the bar's edge; the diameter is sized to the part, not the land, and a
+   land wider than the bar covers all of it). Extra fields:
 
    | Field | Meaning | Default |
    |---|---|---|
-   | Part to mounting surface | Stock between the part and the dovetail's land (`DovetailGap`) | 3 mm |
+   | Part to mounting surface | Least stock between the part and the dovetail's land (`DovetailGap`); the rounding extra is added here | 3 mm |
    | Dovetail height | Above the land (`DovetailHeight`) | 2.5 mm |
-   | Facing above dovetail | OP1 facing above the dovetail (`DovetailFacing`); the rounding extra goes here too | 0.5 mm |
+   | Facing above dovetail | OP1 facing above the dovetail (`DovetailFacing`), exactly | 0.5 mm |
    | Land width | Mounting surface width (`DovetailLand`); Apply on OP2 sets it from the fixture | 24 mm |
 
    Heights from the stock bottom: OP2 top facing (On top, 0.5 mm = `PartLift`), the part, the gap,
-   the land, the dovetail, then the OP1 facing. `StockZ` is rounded up; `OP2Inset` (stock above
-   the land) is set so `FM_OP2` sits on the land. `StockY` is at least the land plus a side
+   the land, the dovetail, then the OP1 facing. `StockZ` is rounded up, with the
+   extra left in the gap; `OP2Inset` (stock above the land) is the dovetail height plus the facing, so
+   `FM_OP2` sits on the land. `StockY` is at least the land plus a side
    allowance each side.
 3. On OK it adds the `Dovetail*` parameters and builds the dovetailed stock in its own component,
    **FM Dovetail Stock**, nested inside Main Stock (so it moves with the stock and is copied when
    Main Stock is patterned). The component is hidden; turn on its light bulb under Stock > Main
    Stock to see it. It has the land (the face steps down `DovetailRelief` outside it), the 60 deg dovetail
-   (`DovetailWidth` measured at the throat, `DovetailTop` wide at the top, `DovetailToolRadius`
-   left in the throat corners) and the pin slot. Jobs built by an older version, with the dovetail
-   as a body in Main Stock, are moved into the component the next time you run Size Stock with
-   Dovetail. The component is added to OP1's model, so OP1 machines it
+   (`DovetailWidth` measured at the throat, `DovetailTop` wide at the top) and the pin slot. Each
+   throat corner is drawn for easy CAM selection: the flank runs into an arc of the cutter's corner
+   radius (`DovetailToolRadius`), which turns down into a short vertical wall meeting the land
+   square, so the land and flanks stay clean faces. Jobs built by an older version (the dovetail
+   as a body in Main Stock, or the radius filleted straight into the land) are rebuilt the next
+   time you run Size Stock with Dovetail; check any OP1 selections on the dovetail afterwards. The component is added to OP1's model, so OP1 machines it
    and OP2 (stock from the previous setup) starts from it.
 4. **Apply on OP2** with a dovetail fixture copies the fixture's throat width, height, land width and
    pin offset into the job.
@@ -404,8 +432,9 @@ get the new slot the next time you run Size Stock with Dovetail.
 part sits that far along the fixture and the pin still fits. Apply's X offset moves the stock without
 moving the slot.
 
-**Register a dovetail fixture:** with Type = Fixture, tick **Holds dovetail stock** and enter its
-throat width, height, land width and pin offset (mm).
+**Register a dovetail fixture:** set the Type to **Dovetail fixture** and check its throat width,
+height, land width and pin offset (mm). After **Rig Fixture** with the same type, Register starts on it
+with the measured sizes filled in.
 
 ### Cut Soft Jaw Pocket
 

@@ -86,6 +86,59 @@ class RigMathTest(unittest.TestCase):
         with self.assertRaises(rm.RigError):
             rm.plan(jm.KIND_PLATE, {'up': UP, 'x': X, 'mount': (0, 0, 0), 'wcs': (0, 0, 1), 'receivers': [(0, 0, 1)]})
 
+    def test_hole_mouth_is_the_seating_face(self):
+        # A stud hole: counterbore floor at -54, underside at -60, a neighbour's rim off the axis.
+        rims = [(2.6, 2.6, -5.4), (2.6, 2.6, -6.0), (-2.6, 2.6, -6.5)]
+        down = (0.0, 0.0, -1.0)
+        for z in (-5.663, -5.4, -6.0):           # wall middle, inner edge, outer edge
+            self.assertEqual(rm.hole_mouth((2.6, 2.6, z), rims, down), (2.6, 2.6, -6.0))
+        self.assertEqual(rm.hole_mouth((2.6, 2.6, 0.0), rims, UP), (2.6, 2.6, -5.4))
+        self.assertIsNone(rm.hole_mouth((0.0, 0.0, 0.0), rims, down))
+
+
+    # DTS-8: top at 0, 8 mm throat, 60 deg flanks facing down and in, pin hole at (5, 0).
+    TOP = [(-1.5, -1.5, 0.0), (1.5, -1.5, 0.0), (1.5, 1.5, 0.0), (-1.5, 1.5, 0.0)]
+    S, C = math.sin(math.radians(60)), math.cos(math.radians(60))
+    FLANKS = [((0.0, 0.4 + 0.1 / math.tan(math.radians(60)), -0.1), (0.0, -S, -C)),
+              ((0.3, -0.4 - 0.2 / math.tan(math.radians(60)), -0.2), (0.0, S, -C))]
+
+    def test_dovetail_is_measured(self):
+        for flanks in (self.FLANKS, self.FLANKS[::-1]):
+            m = rm.dovetail(UP, self.TOP, flanks, (0.5, 0.0, -0.5), (0.0, 0.0, -6.0))
+            self.assertAlmostEqual(m['width_mm'], 8.0)
+            self.assertAlmostEqual(m['land_mm'], 30.0)
+            self.assertAlmostEqual(m['pin_offset_mm'], 5.0)
+            self.assertAlmostEqual(m['angle_deg'], 60.0)
+            self.assertTrue(close(m['mount'], (0.0, 0.0, 0.0)))
+            self.assertTrue(close(m['x'], X))
+            self.assertEqual(m['notes'], [])
+
+    def test_dovetail_x_points_at_the_pin(self):
+        m = rm.dovetail(UP, self.TOP, self.FLANKS, (-0.5, 0.0, -0.5))
+        self.assertTrue(close(m['x'], (-1.0, 0.0, 0.0)))
+        self.assertAlmostEqual(m['pin_offset_mm'], 5.0)
+        self.assertIsNone(rm.dovetail(UP, self.TOP, self.FLANKS)['pin_offset_mm'])
+        # Past the slot's closed end only on one side.
+        self.assertTrue(rm.dovetail(UP, self.TOP, self.FLANKS, (0.5, -0.2, 0.0))['notes'])
+        self.assertFalse(rm.dovetail(UP, self.TOP, self.FLANKS, (0.5, 0.2, 0.0))['notes'])
+
+    def test_dovetail_off_center_is_noted(self):
+        self.assertTrue(rm.dovetail(UP, self.TOP, self.FLANKS, None, (0.0, 0.1, -6.0))['notes'])
+
+    def test_dovetail_wrong_faces(self):
+        same = [self.FLANKS[0], self.FLANKS[0]]
+        wall = [self.FLANKS[0], ((0.0, -0.4, 0.0), (0.0, 1.0, 0.0))]
+        for bad in (self.FLANKS[:1], same, wall):
+            with self.assertRaises(rm.RigError):
+                rm.dovetail(UP, self.TOP, bad)
+
+    def test_dovetail_on_a_y_up_model(self):
+        turn = lambda p: (p[0], p[2], -p[1])     # Z up -> Y up
+        m = rm.dovetail((0.0, 1.0, 0.0), [turn(p) for p in self.TOP],
+                        [(turn(p), turn(n)) for p, n in self.FLANKS], turn((0.5, 0.0, -0.5)))
+        self.assertAlmostEqual(m['width_mm'], 8.0)
+        self.assertAlmostEqual(m['pin_offset_mm'], 5.0)
+
 
 if __name__ == '__main__':
     unittest.main()

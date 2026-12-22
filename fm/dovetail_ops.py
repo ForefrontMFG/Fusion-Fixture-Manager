@@ -9,6 +9,9 @@ X by DovetailShift, so OP2 mounts by the land with the pin in its slot.
 
 Everything is parametric: the profile sketch is dimensioned with the parameters, so changing
 StockX/Y/Z, OP2Inset or any Dovetail* parameter updates the body.
+
+On a round bar the same profile is drawn on a block wider than the bar, then trimmed to the bar, so
+every cut runs out to the bar's edge.
 """
 
 import math
@@ -29,9 +32,14 @@ BODY_FEATURE = 'FM Dovetail'
 SLOT_FEATURE = 'FM Dovetail Slot Cut'
 FILLET_FEATURE = 'FM Dovetail Cutter Radius'
 SLOT_FILLET_FEATURE = 'FM Dovetail Slot Radius'
+ROUND_SKETCH = 'FM Dovetail Bar Outline'   # not the feature's name: Fusion would rename one of them
+ROUND_FEATURE = 'FM Dovetail Round Bar'      # only on round bar: trims the block to the bar
 OP2_ORIGIN = 'FM_OP2'
 INSET_PARAM = 'OP2Inset'
 FEATURES = (BODY_FEATURE, FILLET_FEATURE, SLOT_FEATURE, SLOT_FILLET_FEATURE)
+# The throat wall (dm.throat) as sketch expressions: its distance out from the centre, and its top.
+WALL_Y_EXPR = 'DovetailWidth / 2 + DovetailToolRadius / tan(DovetailAngle / 2) - DovetailToolRadius'
+WALL_Z_EXPR = 'StockZ - OP2Inset + 2 * DovetailToolRadius / ( 1 + tan(DovetailAngle / 2) )'
 
 
 def _vi(expr):
@@ -112,6 +120,11 @@ def has_features(design):
     return _feature(dovetail_component(design), BODY_FEATURE) is not None
 
 
+def is_round(design):
+    """True when the dovetail stock was built for a round bar."""
+    return _feature(dovetail_component(design), ROUND_FEATURE) is not None
+
+
 def _has_legacy(design):
     """Built by an older version: the features sit in Main Stock itself."""
     return _feature(stock_component(design), BODY_FEATURE) is not None
@@ -176,23 +189,30 @@ class _Sk(object):
         (gc.addHorizontal if sketch_axis == 0 else gc.addVertical)(line)
 
 
-def _profile_sketch(comp, design):
+def _profile_sketch(comp, design, round_bar=False):
     """The dovetailed cross-section on the stock's YZ plane: Y across, Z up from the stock bottom.
     Straight lines only; every corner is dimensioned from the origin with parameter expressions.
-    The cutter's corner radius is a fillet feature afterwards."""
+    Each throat corner is a short vertical wall up from the land (dm.throat); the cutter's radius
+    between that wall and the flank is a fillet feature afterwards. round_bar: the block reaches
+    past both the bar and the land, so the trim to the bar decides where the cuts end."""
     P = lambda name: design.userParameters.itemByName(name).value
     sy, sz, inset = P('StockY'), P('StockZ'), P(INSET_PARAM)
     W, H, A, T = P('DovetailWidth'), P('DovetailHeight'), P('DovetailAngle'), P('DovetailTop')
     L, rel = P('DovetailLand'), P('DovetailRelief')
     M = sz - inset
     fz = M + (T - W) / 2.0 * math.tan(A)
-    E = {'Y': 'StockY / 2', 'L': 'DovetailLand / 2', 'W': 'DovetailWidth / 2', 'T': 'DovetailTop / 2',
+    out, up, _ = dm.throat(P('DovetailToolRadius'), A)
+    if round_bar:
+        sy += L
+    E = {'Y': 'StockY / 2 + DovetailLand / 2' if round_bar else 'StockY / 2', 'L': 'DovetailLand / 2', 'W': 'DovetailWidth / 2', 'T': 'DovetailTop / 2',
+         'WV': WALL_Y_EXPR, 'WZ': WALL_Z_EXPR,
          'Mlow': 'StockZ - OP2Inset - DovetailRelief', 'M': 'StockZ - OP2Inset',
          'FZ': 'StockZ - OP2Inset + ( DovetailTop - DovetailWidth ) / 2 * tan(DovetailAngle)',
          'TOP': 'StockZ - OP2Inset + DovetailHeight'}
     # One side, from the bottom corner up to the top corner: (y, z, y expr, z expr).
-    half = [(sy / 2, 0.0, 'Y', None), (sy / 2, M - rel, 'Y', 'Mlow'), (L / 2, M - rel, 'L', 'Mlow'),
-            (L / 2, M, 'L', 'M'), (W / 2, M, 'W', 'M'), (T / 2, fz, 'T', 'FZ'), (T / 2, M + H, 'T', 'TOP')]
+    throat = [(W / 2 + out, M, 'WV', 'M'), (W / 2 + out, M + up, 'WV', 'WZ')] if out > 1e-7 else [(W / 2, M, 'W', 'M')]
+    half = ([(sy / 2, 0.0, 'Y', None), (sy / 2, M - rel, 'Y', 'Mlow'), (L / 2, M - rel, 'L', 'Mlow'), (L / 2, M, 'L', 'M')]
+            + throat + [(T / 2, fz, 'T', 'FZ'), (T / 2, M + H, 'T', 'TOP')])
     ring = half + [(-y, z, ey, ez) for (y, z, ey, ez) in reversed(half)]
 
     sk = comp.sketches.add(comp.yZConstructionPlane)
@@ -229,10 +249,11 @@ def _profile_sketch(comp, design):
 
 
 def _throat_edges(b, design):
-    """The two concave edges where the flanks meet the land (along X at y = +-W/2, z = M)."""
+    """The two edges where the throat walls meet the flanks (along X, see dm.throat)."""
     P = lambda name: design.userParameters.itemByName(name).value
-    M = P('StockZ') - P(INSET_PARAM)
-    W = P('DovetailWidth')
+    out, up, _ = dm.throat(P('DovetailToolRadius'), P('DovetailAngle'))
+    M = P('StockZ') - P(INSET_PARAM) + up
+    W = P('DovetailWidth') + 2.0 * out
     out = []
     for e in b.edges:
         g = e.geometry
@@ -333,6 +354,39 @@ def _slot_edges(b, design):
     return out
 
 
+def _old_throat(comp, design):
+    """True if the profile was drawn before the throat walls: the flank ran straight into the land
+    (14 lines; with the walls it has 16)."""
+    sk = comp.sketches.itemByName(PROFILE_SKETCH)
+    r = design.userParameters.itemByName('DovetailToolRadius')
+    if sk is None or r is None or r.value <= 1e-6:
+        return False
+    return sk.sketchCurves.sketchLines.count == 14
+
+
+def _trim_to_bar(comp, b):
+    """Keep only what lies inside the round bar (StockX across, centred on the stock's axis)."""
+    sk = comp.sketches.add(comp.xYConstructionPlane)
+    sk.name = ROUND_SKETCH
+    r = comp.parentDesign.userParameters.itemByName('StockX').value / 2.0
+    centre = sk.modelToSketchSpace(adsk.core.Point3D.create(0, 0, 0))
+    circle = sk.sketchCurves.sketchCircles.addByCenterRadius(centre, r)
+    if circle.centerSketchPoint != sk.originPoint:
+        try:
+            sk.geometricConstraints.addCoincident(circle.centerSketchPoint, sk.originPoint)
+        except RuntimeError:
+            pass   # already fixed there
+    sk.sketchDimensions.addDiameterDimension(
+        circle, adsk.core.Point3D.create(centre.x + r, centre.y + r, 0)).parameter.expression = 'StockX'
+    feats = comp.features.extrudeFeatures
+    ei = feats.createInput(_one_profile(sk), adsk.fusion.FeatureOperations.IntersectFeatureOperation)
+    ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(_vi('StockZ')),
+                        adsk.fusion.ExtentDirections.PositiveExtentDirection)
+    ei.participantBodies = [b]
+    feats.add(ei).name = ROUND_FEATURE
+    sk.isVisible = False
+
+
 def _one_profile(sk):
     if sk.profiles.count != 1:
         raise FixtureError('The {} sketch has {} profiles instead of 1.'.format(sk.name, sk.profiles.count))
@@ -341,8 +395,9 @@ def _one_profile(sk):
 
 # ------------------------------------------------------------------ build / switch
 
-def build(design):
-    """Create the dovetail features (or unsuppress them). Returns message lines."""
+def build(design, round_bar=False):
+    """Create the dovetail features (or unsuppress them), on a block or a round bar. Returns
+    message lines."""
     msgs = ensure_params_msgs(design)
     if _has_legacy(design):
         _drop_from_models(design.parentDocument)
@@ -352,20 +407,30 @@ def build(design):
     if has_features(design) and any(_feature(comp, n) is None for n in FEATURES):
         _remove_from(comp)
         msgs.append('Rebuilt the dovetail stock with the current pin slot shape.')
+    elif has_features(design) and _old_throat(comp, design):
+        _remove_from(comp)
+        msgs.append('Rebuilt the dovetail stock with the throat corners as a radius over a short wall '
+                    '(check any OP1 selections on the dovetail).')
+    elif has_features(design) and is_round(design) != round_bar:
+        _remove_from(comp)
+        msgs.append('Rebuilt the dovetail stock for {} (check any OP1 selections on the dovetail).'.format(
+            'round bar' if round_bar else 'a box'))
     if has_features(design):
         _set_suppressed(design, False)
         msgs.append('Dovetail stock switched on.')
     else:
         feats = comp.features
-        sk = _profile_sketch(comp, design)
+        sk = _profile_sketch(comp, design, round_bar)
         ei = feats.extrudeFeatures.createInput(_one_profile(sk), adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
-        ei.setSymmetricExtent(_vi('StockX'), True)
+        ei.setSymmetricExtent(_vi('StockX + DovetailLand' if round_bar else 'StockX'), True)
         ext = feats.extrudeFeatures.add(ei)
         ext.name = BODY_FEATURE
         b = ext.bodies.item(0)
         b.name = BODY_NAME
         edges = _throat_edges(b, design)
-        if len(edges) == 2 and design.userParameters.itemByName('DovetailToolRadius').value > 1e-6:
+        if design.userParameters.itemByName('DovetailToolRadius').value <= 1e-6:
+            pass
+        elif len(edges) == 2:
             coll = adsk.core.ObjectCollection.create()
             for e in edges:
                 coll.add(e)
@@ -397,6 +462,8 @@ def build(design):
                 msgs.append('Pin slot: rounded {} of its 4 corners.'.format(len(edges)))
         else:
             msgs.append('Pin slot corners not rounded: found no corner edges.')
+        if round_bar:
+            _trim_to_bar(comp, body(design))
         occ = occurrence(design)
         if occ is not None:
             occ.isLightBulbOn = False
@@ -420,7 +487,7 @@ def _remove_from(comp):
         f = _feature(comp, name)
         if f is not None and f.isValid:
             f.deleteMe()
-    for name in (SLOT_SKETCH, PROFILE_SKETCH):
+    for name in (ROUND_SKETCH, SLOT_SKETCH, PROFILE_SKETCH):
         sk = comp.sketches.itemByName(name)
         if sk is not None:
             sk.deleteMe()
@@ -440,7 +507,7 @@ def switch_off(design):
 
 def _set_suppressed(design, value):
     for comp in (dovetail_component(design), stock_component(design)):
-        for name in FEATURES:
+        for name in FEATURES + (ROUND_FEATURE,):
             f = _feature(comp, name)
             if f is not None and f.timelineObject.isSuppressed != value:
                 f.timelineObject.isSuppressed = value

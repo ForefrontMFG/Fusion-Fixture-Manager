@@ -136,7 +136,7 @@ class _InputChanged(adsk.core.InputChangedEventHandler):
         try:
             self.fn(args)
         except ops.FixtureError as ex:
-            _show(str(ex))
+            _show([str(ex)])
         except Exception:
             _report_exception()
 
@@ -709,6 +709,8 @@ class ApplyFixtureCommand(BaseCommand):
 
 # ------------------------------------------------------------------ Register
 
+# A type in Rig and Register only: the library keeps it as a fixture with 'dovetail' sizes.
+DOVETAIL_LABEL = 'Dovetail fixture'
 CLAMPINGS = [('Self-centering', jm.CLAMP_SELF_CENTERING), ('Fixed jaw', jm.CLAMP_FIXED_JAW)]
 
 
@@ -722,6 +724,7 @@ class RegisterFixtureCommand(BaseCommand):
     def on_create(self, cmd, inputs):
         try:
             self.info = ops.inspect_fixture_document()
+            self.info['dovetail'] = rig_ops.saved_dovetail(ops.active_design()[1])
         except ops.FixtureError as ex:
             inputs.addTextBoxCommandInput('err', '', str(ex), 4, True)
             cmd.isOKButtonVisible = False
@@ -740,7 +743,11 @@ class RegisterFixtureCommand(BaseCommand):
         cat.tooltip = 'Existing: ' + (', '.join(cats) if cats else '(none yet)')
 
         kind = existing.get('kind') or self.info['kind_suggestion']
-        _dropdown(inputs, 'kind', 'Type', [jm.KIND_LABELS[k] for k in jm.KINDS], jm.KIND_LABELS[kind])
+        rigged = self.info.get('dovetail')
+        types = [jm.KIND_LABELS[k] for k in jm.KINDS]
+        types.insert(1, DOVETAIL_LABEL)
+        _dropdown(inputs, 'kind', 'Type', types, DOVETAIL_LABEL if kind == jm.KIND_FIXTURE
+                  and dm.is_dovetail_fixture(rigged, existing) else jm.KIND_LABELS[kind])
         iface = inputs.addStringValueInput('iface', 'Jaw interface', existing.get('jaw_interface', ''))
         iface.tooltip = 'Same text on a vise and its jaws, e.g. "KSC3-80". Jaws are only offered for matching vises.'
         _dropdown(inputs, 'clamping', 'Clamping', [c[0] for c in CLAMPINGS],
@@ -771,16 +778,14 @@ class RegisterFixtureCommand(BaseCommand):
             r.tooltip = 'The same with the jaws reversed (on FM_GripRev). Blank: no check.'
             self.range_rows.append((vise, n, r))
 
-        dt = existing.get('dovetail') or {}
-        dtg = inputs.addGroupCommandInput('dovetail', 'Dovetail fixture')
-        dtg.isExpanded = bool(dt)
-        dtc = dtg.children
-        isdt = dtc.addBoolValueInput('dt_on', 'Holds dovetail stock', True, '', bool(dt))
-        isdt.tooltip = ('Apply on OP2 copies these sizes into the job\'s Dovetail parameters, so the '
-                        'dovetail OP1 cuts fits this fixture.')
+        dt = dm.register_defaults(rigged, existing)
+        dtg = inputs.addGroupCommandInput('dovetail', 'Dovetail sizes')
+        dtg.isExpanded = True
         for key, _, label in dm.FIXTURE_KEYS:
             v = dt.get(key, dm.FIXTURE_DEFAULTS[key])
-            dtc.addValueInput('dt_' + key, label, 'mm', adsk.core.ValueInput.createByReal(v / 10.0))
+            size = dtg.children.addValueInput('dt_' + key, label, 'mm', adsk.core.ValueInput.createByReal(v / 10.0))
+            size.tooltip = ('Apply on OP2 copies this into the job\'s Dovetail parameters, so the dovetail OP1 '
+                            'cuts fits this fixture. Rig Fixture fills in what it measured.')
 
         names = self.info['mount_points']
         # Only points the stock can sit on: FM_ZP_ studs, FM_PlateMount and the like are left out.
@@ -809,6 +814,9 @@ class RegisterFixtureCommand(BaseCommand):
         label = _selected_text(self.inputs.itemById('kind'))
         return next((k for k, l in jm.KIND_LABELS.items() if l == label), jm.KIND_FIXTURE)
 
+    def _is_dovetail(self):
+        return _selected_text(self.inputs.itemById('kind')) == DOVETAIL_LABEL
+
     def _problems(self):
         kind = self._kind()
         problems = jm.validate(kind, self.info['mount_points'])
@@ -823,6 +831,9 @@ class RegisterFixtureCommand(BaseCommand):
         if kind == jm.KIND_FIXTURE and not library.stock_mount_candidates(self.info['mount_points']):
             problems.append('No joint origins found. Add one named "{}" at the part seat.'.format(
                 library.MOUNT_PREFIX))
+        if self._is_dovetail():
+            problems += ['{} must be more than 0.'.format(label) for key, _, label in dm.FIXTURE_KEYS
+                         if key != 'pin_offset_mm' and self.inputs.itemById('dt_' + key).value <= 0]
         if kind not in (jm.KIND_FIXTURE, jm.KIND_PLATE) and not self.inputs.itemById('iface').value.strip():
             problems.append('Enter a jaw interface name.')
         if kind == jm.KIND_CHUCK and not jm.parse_jaw_counts(self.inputs.itemById('jaw_counts').value):
@@ -847,10 +858,7 @@ class RegisterFixtureCommand(BaseCommand):
         self.inputs.itemById('opening').isVisible = kind == jm.KIND_SOFT_JAW
         self.inputs.itemById('jaw_counts').isVisible = kind == jm.KIND_CHUCK
         self.inputs.itemById('ranges').isVisible = kind == jm.KIND_HARD_JAW
-        self.inputs.itemById('dovetail').isVisible = kind == jm.KIND_FIXTURE
-        on = self.inputs.itemById('dt_on').value
-        for key, _, _ in dm.FIXTURE_KEYS:
-            self.inputs.itemById('dt_' + key).isEnabled = on
+        self.inputs.itemById('dovetail').isVisible = self._is_dovetail()
         iface = self.inputs.itemById('iface').value.strip().lower()
         for vise, normal, rev in self.range_rows:
             fits = vise is None or (vise.get('jaw_interface') or '').strip().lower() == iface
@@ -876,7 +884,7 @@ class RegisterFixtureCommand(BaseCommand):
         self.inputs.itemById('problems').text = '\n'.join(problems + notes) or 'OK'
 
     def on_input_changed(self, args):
-        if args.input.id in ('kind', 'iface', 'opening', 'jaw_counts', 'lock_loose', 'dt_on') or args.input.id.startswith('vr'):
+        if args.input.id in ('kind', 'iface', 'opening', 'jaw_counts', 'lock_loose') or args.input.id.startswith(('vr', 'dt_')):
             self._refresh()
 
     def on_validate(self, args):
@@ -902,7 +910,7 @@ class RegisterFixtureCommand(BaseCommand):
         return out or None
 
     def _dovetail(self):
-        if not self.inputs.itemById('dt_on').value:
+        if not self._is_dovetail():
             return None
         return {key: round(self.inputs.itemById('dt_' + key).value * 10.0, 4) for key, _, _ in dm.FIXTURE_KEYS}
 
@@ -932,7 +940,7 @@ class RegisterFixtureCommand(BaseCommand):
             'reversible': self.info['reversible'] if kind == jm.KIND_HARD_JAW else None,
             'cut_opening_cm': inp.itemById('opening').value if kind == jm.KIND_SOFT_JAW else None,
             'clamp_range_cm': self._ranges() if kind == jm.KIND_HARD_JAW else None,
-            'dovetail': self._dovetail() if kind == jm.KIND_FIXTURE else None,
+            'dovetail': self._dovetail(),
         }
         metadata = {'mount_heights_cm': self.info['heights_cm'], 'roles': self.info['roles']}
         if jaw_kind:
@@ -949,13 +957,14 @@ class RegisterFixtureCommand(BaseCommand):
                     'version_at_register': self.info['version']},
             extra=extra)
         self.lib.save()
-        _show(fixed + ['Saved "{}" ({}) to\n{}'.format(entry['name'], jm.KIND_LABELS[kind], self.lib.path)])
+        _show(fixed + ['Saved "{}" ({}) to\n{}'.format(entry['name'], _selected_text(inp.itemById('kind')), self.lib.path)])
 
 
 # ------------------------------------------------------------------ Rig
 
 _LOC = ('Faces', 'Edges', 'Vertices', 'SketchPoints', 'ConstructionPoints')
 _K = jm
+_DOVETAIL = 'dovetail_fixture'      # Rig only: a fixture whose mount point and sizes are measured
 # id, label, prompt, kinds, required, max picks (several are averaged, or read as hole patterns)
 RIG_PICKS = [
     ('pmount', 'Bottom (sits on machine)', 'The underside face, or the locating bore it sits on',
@@ -972,7 +981,7 @@ RIG_PICKS = [
     ('fmount', 'Stock mount point', 'Where the bottom center of the stock sits (becomes FM_Mount)',
      (_K.KIND_FIXTURE,), True, 1),
     ('studs', 'Stud holes (optional)', 'The 4 stud holes of each 52 / 96 mm pattern underneath',
-     (_K.KIND_VISE, _K.KIND_CHUCK, _K.KIND_FIXTURE), False, 32),
+     (_K.KIND_VISE, _K.KIND_CHUCK, _K.KIND_FIXTURE, _DOVETAIL), False, 32),
     ('bolt', 'Mounting point', 'Where the jaw bolts on: both screw holes (averaged), or a face / point',
      (_K.KIND_HARD_JAW, _K.KIND_SOFT_JAW), True, 4),
     ('grip', 'Clamping edge', 'The edge (or face) that grips the part', (_K.KIND_HARD_JAW, _K.KIND_SOFT_JAW),
@@ -989,6 +998,14 @@ RIG_PICKS = [
 ]
 _PICK_KEY = {'pmount': 'mount', 'fmount': 'mount'}
 _POINTS = ('receivers', 'studs')            # kept as lists; others are averaged to one point
+# Dovetail fixture: id, label, prompt, selection filters, fewest, most
+DOVETAIL_PICKS = [
+    ('dtop', 'Top face', 'The flat top the stock sits on (any one of its pieces)', ('PlanarFaces',), 1, 1),
+    ('dflanks', 'Dovetail flanks', 'The two angled faces that hold the dovetail: one fixed, one on the clamp',
+     ('PlanarFaces',), 2, 2),
+    ('dpin', 'Pin hole (optional)', 'The alignment pin\'s hole, or the pin itself. FM_Mount\'s X points at it',
+     ('CylindricalFaces', 'CircularEdges'), 0, 1),
+]
 
 
 class RigCommand(BaseCommand):
@@ -1000,7 +1017,8 @@ class RigCommand(BaseCommand):
 
     def on_create(self, cmd, inputs):
         cmd.setDialogMinimumSize(380, 420)
-        _dropdown(inputs, 'kind', 'Type', [jm.KIND_LABELS[k] for k in jm.KINDS], jm.KIND_LABELS[jm.KIND_VISE])
+        _dropdown(inputs, 'kind', 'Type', [jm.KIND_LABELS[k] for k in jm.KINDS] + [DOVETAIL_LABEL],
+                  jm.KIND_LABELS[jm.KIND_VISE])
         up = inputs.addSelectionInput('up', 'Up (top face)', 'A flat face that faces up as the fixture sits')
         up.addSelectionFilter('PlanarFaces')
         up.addSelectionFilter('ConstructionPlanes')
@@ -1017,17 +1035,65 @@ class RigCommand(BaseCommand):
                 si.addSelectionFilter(f)
             si.setSelectionLimits(0, most)
             si.tooltip = prompt
-        inputs.addTextBoxCommandInput('rig_help', '', '', 3, True)
+        for pid, label, prompt, filters, _, most in DOVETAIL_PICKS:
+            si = inputs.addSelectionInput(pid, label, prompt)
+            for f in filters:
+                si.addSelectionFilter(f)
+            si.setSelectionLimits(0, most)
+            si.tooltip = prompt
+        for key, _, label in dm.FIXTURE_KEYS:
+            v = inputs.addValueInput('rdt_' + key, label, 'mm',
+                                     adsk.core.ValueInput.createByReal(dm.FIXTURE_DEFAULTS[key] / 10.0))
+            v.tooltip = ('The height isn\'t measured: enter the dovetail\'s height above the top face.'
+                         if key == 'height_mm' else 'Filled in from your picks. Change it if the real fixture differs.')
+        inputs.addTextBoxCommandInput('rig_help', '', '', 5, True)
         self._refresh()
 
     def _kind(self):
         label = _selected_text(self.inputs.itemById('kind'))
+        if label == DOVETAIL_LABEL:
+            return _DOVETAIL
         return next((k for k, l in jm.KIND_LABELS.items() if l == label), jm.KIND_FIXTURE)
+
+    def _measure(self):
+        pin = self._ents('dpin')
+        return rig_ops.measure_dovetail(self._ents('dtop')[0], self._ents('dflanks'), pin[0] if pin else None,
+                                        self._ents('studs'))
+
+    def _show_dovetail(self):
+        """Fill the sizes from the picks and say what was measured, or what's wrong with them."""
+        text = ('Makes FM_Mount and FM_ZP_<pattern>, and measures the sizes Register needs. Pick the top face '
+                'and the two flanks.')
+        self.problem = None
+        if self._ents('dtop') and len(self._ents('dflanks')) == 2:
+            try:
+                m, _ = self._measure()
+                for key in ('width_mm', 'land_mm', 'pin_offset_mm'):
+                    if m[key] is not None:
+                        self.inputs.itemById('rdt_' + key).value = round(m[key] / 10.0, 5)
+                text = 'Measured: throat {:.3f} mm, land {:.2f} mm, flanks {:.1f} deg, {}.'.format(
+                    m['width_mm'], m['land_mm'], m['angle_deg'],
+                    'no pin picked (check the pin offset and which way X points)' if m['pin_offset_mm'] is None
+                    else 'pin {:.3f} mm from center'.format(m['pin_offset_mm']))
+                text = '\n'.join([text] + m['notes'])
+            except (rig_ops.rm.RigError, ops.FixtureError) as ex:
+                self.problem = text = str(ex)
+        self.inputs.itemById('rig_help').text = text
 
     def _refresh(self):
         kind = self._kind()
+        dovetail = kind == _DOVETAIL
+        for iid in ('up', 'xdir'):
+            self.inputs.itemById(iid).isVisible = not dovetail      # the faces give both
+        for pid, _, _, _, _, _ in DOVETAIL_PICKS:
+            self.inputs.itemById(pid).isVisible = dovetail
+        for key, _, _ in dm.FIXTURE_KEYS:
+            self.inputs.itemById('rdt_' + key).isVisible = dovetail
         for pid, _, _, kinds, _, _ in RIG_PICKS:
             self.inputs.itemById(pid).isVisible = kind in kinds
+        if dovetail:
+            self._show_dovetail()
+            return
         help_text = {
             jm.KIND_PLATE: 'Makes FM_PlateMount, FM_WCS and FM_ZP_<position>_<52|96> from the hole squares.',
             jm.KIND_VISE: 'Makes FM_Center, FM_JawSeat_A1/A2 (X toward the center), FM_BaseTop and FM_ZP_<pattern>.',
@@ -1041,6 +1107,8 @@ class RigCommand(BaseCommand):
     def on_input_changed(self, args):
         if args.input.id == 'kind':
             self._refresh()
+        elif self._kind() == _DOVETAIL and args.input.id in ('dtop', 'dflanks', 'dpin', 'studs'):
+            self._show_dovetail()
 
     def _ents(self, pid):
         si = self.inputs.itemById(pid)
@@ -1048,12 +1116,18 @@ class RigCommand(BaseCommand):
 
     def on_validate(self, args):
         kind = self._kind()
+        if kind == _DOVETAIL:
+            return getattr(self, 'problem', None) is None and all(
+                len(self._ents(pid)) >= fewest for pid, _, _, _, fewest, _ in DOVETAIL_PICKS)
         if not self._ents('up') or not self._ents('xdir'):
             return False
         return all(self._ents(pid) for pid, _, _, kinds, required, _ in RIG_PICKS if kind in kinds and required)
 
     def on_execute(self, args):
         kind = self._kind()
+        if kind == _DOVETAIL:
+            self._rig_dovetail()
+            return
         x = rig_ops.direction(self._ents('xdir')[0])
         if self.inputs.itemById('flip_x').value:
             x = tuple(-v for v in x)
@@ -1062,9 +1136,24 @@ class RigCommand(BaseCommand):
             ents = self._ents(pid) if kind in kinds else []
             if not ents:
                 continue
-            points = [rig_ops.location(e) for e in ents]
+            if pid in _POINTS:
+                # Holes: where they open onto the seating face, whichever part of the hole was picked.
+                out = picks['up'] if pid == 'receivers' else tuple(-v for v in picks['up'])
+                points = [rig_ops.hole_location(e, out) for e in ents]
+            else:
+                points = [rig_ops.location(e) for e in ents]
             picks[_PICK_KEY.get(pid, pid)] = points if pid in _POINTS else rig_ops.rm.mean(points)
         _show(rig_ops.rig(kind, picks), 'Rig Fixture')
+
+    def _rig_dovetail(self):
+        m, studs = self._measure()
+        x = tuple(-v for v in m['x']) if self.inputs.itemById('flip_x').value else m['x']
+        sizes = {key: round(self.inputs.itemById('rdt_' + key).value * 10.0, 4) for key, _, _ in dm.FIXTURE_KEYS}
+        msgs = rig_ops.rig(jm.KIND_FIXTURE, {'up': m['up'], 'x': x, 'mount': m['mount'], 'studs': studs})
+        rig_ops.save_dovetail(ops.active_design()[1], sizes)
+        msgs.append('Dovetail sizes kept for Register: ' + ', '.join(
+            '{} {:g} mm'.format(label.lower(), sizes[key]) for key, _, label in dm.FIXTURE_KEYS) + '.')
+        _show(msgs + m['notes'], 'Rig Fixture')
 
 
 # ------------------------------------------------------------------ Orient Part
@@ -1073,11 +1162,17 @@ FACE_MODES = [('Picked face sits down on the jaws', om.SITS_DOWN),
               ('Picked face points up at the spindle', om.FACES_UP)]
 
 
+ORIENT_FACE, ORIENT_AXES = 'A flat face', 'Round sections / axes'
+AXIS_ROLES = [('Runs along X', om.ALONG_X), ('Runs along Y', om.ALONG_Y), ('Points up (Z)', om.UP)]
+FACE_INPUTS = ('face', 'mode', 'edge')
+AXIS_INPUTS = ('axis1', 'role1', 'axis2', 'role2')
+
+
 class OrientPartCommand(BaseCommand):
     cmd_id = 'FM_OrientPart'
     name = 'Orient Part'
     tooltip = ('Turn the part in Model Component by picking the face that sits down (or faces up) and '
-               'the edge that runs along X. Its bottom center goes on FM_Part; optionally sizes the stock.')
+               'the edge that runs along X, or round sections and which way each one runs. Its bottom center goes on FM_Part; optionally sizes the stock.')
     icon = 'orient'
 
     def on_create(self, cmd, inputs):
@@ -1093,22 +1188,64 @@ class OrientPartCommand(BaseCommand):
             return
         cmd.setDialogMinimumSize(380, 300)
         cmd.okButtonText = 'Place part'
+        by = _dropdown(inputs, 'by', 'Orient by', [ORIENT_FACE, ORIENT_AXES])
+        by.tooltip = 'Use Round sections / axes when the part has no flat face towards the top or bottom.'
         face = inputs.addSelectionInput('face', 'Face', 'A flat face on the part')
         face.addSelectionFilter('PlanarFaces')
         face.setSelectionLimits(1, 1)
         _dropdown(inputs, 'mode', 'Face is', [l for l, _ in FACE_MODES])
         edge = inputs.addSelectionInput('edge', 'X along', 'A straight edge that should run along the stock\'s X '
-                                        '(optional: the face\'s longest edge)')
+                                        '(optional: the face\'s longest edge). Leave it empty on a round part')
         for f in ('LinearEdges', 'SketchLines', 'ConstructionLines'):
             edge.addSelectionFilter(f)
         edge.setSelectionLimits(0, 1)
+        on_part = ('CylindricalFaces', 'ConicalFaces', 'CircularEdges', 'PlanarFaces')
+        for n, label, tip, extra in (
+                (1, 'First axis', 'A round face, circular edge or side face on the part; this one is held exactly', ()),
+                (2, 'Second axis', 'Another round face, or an edge, flat face, sketch line or construction axis '
+                 '(optional: the part\'s own axes)', ('LinearEdges', 'SketchLines', 'ConstructionLines'))):
+            axis = inputs.addSelectionInput('axis{}'.format(n), label, tip)
+            for f in on_part + extra:
+                axis.addSelectionFilter(f)
+            axis.setSelectionLimits(0, 1)
+            _dropdown(inputs, 'role{}'.format(n), label + ' is', [l for l, _ in AXIS_ROLES], AXIS_ROLES[n - 1][0])
         for input_id, label in (('turn_left', 'Turn left 90'), ('turn_right', 'Turn right 90'), ('flip', 'Flip over')):
             inputs.addBoolValueInput(input_id, label, False, os.path.join(ICON_DIR, 'orient'), False)
         size = inputs.addBoolValueInput('size_stock', 'Size the stock too', True, '', True)
         size.tooltip = 'Run Size Stock with your saved allowances after placing the part.'
-        inputs.addTextBoxCommandInput('result', 'Result', 'Pick a face on the part.', 4, True)
+        off = inputs.addBoolValueInput('dovetail_off', 'Turn off dovetail stock', True, '', True)
+        off.tooltip = ('This job has dovetail stock switched on. Ticked, it is switched off so the stock is a plain '
+                       'box or round bar. To use a dovetail, run Size Stock with Stock shape = Dovetail.')
+        off.isVisible = self._dovetail()
+        inputs.addTextBoxCommandInput('result', 'Result', 'Pick a face on the part.', 5, True)
+        self._show_inputs(inputs)
+
+    def _by_axes(self, inputs=None):
+        return _selected_text((inputs or self.inputs).itemById('by')) == ORIENT_AXES
+
+    def _show_inputs(self, inputs):
+        by_axes = self._by_axes(inputs)
+        # A hidden selection input must not ask for a pick.
+        inputs.itemById('face').setSelectionLimits(0 if by_axes else 1, 1)
+        inputs.itemById('axis1').setSelectionLimits(1 if by_axes else 0, 1)
+        for ids, shown in ((FACE_INPUTS, not by_axes), (AXIS_INPUTS, by_axes)):
+            for i in ids:
+                inputs.itemById(i).isVisible = shown
+
+    def _main_pick(self):
+        """The input whose pick holds the part."""
+        return self.inputs.itemById('axis1' if self._by_axes() else 'face')
 
     def _plan(self):
+        if self._by_axes():
+            first, second = self.inputs.itemById('axis1'), self.inputs.itemById('axis2')
+            if not first.selectionCount:
+                return None
+            roles = dict(AXIS_ROLES)
+            return orient_ops.plan_axes(
+                self.design, first.selection(0).entity, roles[_selected_text(self.inputs.itemById('role1'))],
+                second.selection(0).entity if second.selectionCount else None,
+                roles[_selected_text(self.inputs.itemById('role2'))], self.turns, self.flip)
         sel = self.inputs.itemById('face')
         if not sel.selectionCount:
             return None
@@ -1121,6 +1258,8 @@ class OrientPartCommand(BaseCommand):
     def _stock_lines(self):
         if not self.inputs.itemById('size_stock').value:
             return []
+        if self._dovetail():
+            return ['Stock: not resized (dovetail stock is on)']
         try:
             _, result = stock_ops.plan(self.lib.stock_rule())
         except ops.FixtureError as ex:
@@ -1138,22 +1277,36 @@ class OrientPartCommand(BaseCommand):
             self.turns -= 1
         elif i == 'flip':
             self.flip = not self.flip
+        elif i == 'by':
+            self.turns, self.flip = 0, False
+            for old in ('face', 'edge', 'axis1', 'axis2'):
+                self.inputs.itemById(old).clearSelection()
+            self._show_inputs(self.inputs)
+            self._main_pick().hasFocus = True
+        prompt = 'Pick a round section on the part.' if self._by_axes() else 'Pick a face on the part.'
         try:
             result = self._plan()
             self.problem = None
-            text = 'Pick a face on the part.' if result is None else om.describe(result['size'])
+            text = prompt if result is None else om.describe(result['size'])
             if result is not None:
                 text += '\nTurned {} deg{}'.format((self.turns % 4) * 90, ', flipped' if self.flip else '')
+                if result.get('round_face'):
+                    text += '\nRound face: X is the part\'s own axis. No X edge needed.'
+                if result.get('off_square', 0.0) > 0.01:
+                    text += '\nThe axes are {:.2f} deg off square: the first one is held exactly.'.format(
+                        result['off_square'])
         except ops.FixtureError as ex:
             self.problem, text = str(ex), str(ex)
         self.inputs.itemById('result').text = text
 
     def on_validate(self, args):
-        return self.design is not None and self.problem is None and self.inputs.itemById('face').selectionCount == 1
+        return self.design is not None and self.problem is None and self._main_pick().selectionCount == 1
 
     def _do(self):
         result = self._plan()
-        msgs = orient_ops.place(self.design, result, self.inputs.itemById('face').selection(0).entity)
+        msgs = orient_ops.place(self.design, result, self._main_pick().selection(0).entity)
+        if self.inputs.itemById('dovetail_off').value and self._dovetail():
+            msgs.extend(dovetail_ops.switch_off(self.design))
         if self.inputs.itemById('size_stock').value:
             if self._dovetail():
                 msgs.append('Stock not resized: this job uses dovetail stock. Run Size Stock with '
@@ -1474,14 +1627,16 @@ class SoftJawPocketCommand(BaseCommand):
 
 # ------------------------------------------------------------------ Size Stock
 
-SHAPES = [('Box', sm.SHAPE_BOX), ('Round bar', sm.SHAPE_ROUND), ('Dovetail', dm.SHAPE_DOVETAIL)]
+SHAPES = [('Box', sm.SHAPE_BOX), ('Round bar', sm.SHAPE_ROUND), ('Dovetail', dm.SHAPE_DOVETAIL),
+          ('Dovetail on round bar', dm.SHAPE_DOVETAIL_ROUND)]
 # Dovetail fields: (input id, label, parameter it reads/writes, default cm, tooltip)
 DOVETAIL_FIELDS = [
     ('dt_gap', 'Part to mounting surface', 'DovetailGap', 0.3,
-     'Stock between the part and the dovetail\'s mounting surface (land).'),
+     'Least stock between the part and the dovetail\'s mounting surface (land). Rounding the stock\'s '
+     'length up adds to it.'),
     ('dt_height', 'Dovetail height', 'DovetailHeight', 0.25, 'Dovetail height above the mounting surface.'),
     ('dt_facing', 'Facing above dovetail', 'DovetailFacing', 0.05,
-     'OP1 facing above the dovetail, before rounding. The rounding extra is added here.'),
+     'OP1 facing above the dovetail. Exact: the rounding extra goes under the dovetail instead.'),
     ('dt_land', 'Land width', 'DovetailLand', 2.4, 'Mounting surface width; Apply on OP2 sets it from the dovetail fixture.'),
 ]
 
@@ -1524,7 +1679,7 @@ class SizeStockCommand(BaseCommand):
         shape = stock_ops.current_shape(self.design)
         try:
             if dovetail_ops.is_built(self.design):
-                shape = dm.SHAPE_DOVETAIL
+                shape = dm.SHAPE_DOVETAIL_ROUND if dovetail_ops.is_round(self.design) else dm.SHAPE_DOVETAIL
         except ops.FixtureError:
             pass
         _dropdown(inputs, 'shape', 'Stock shape', [l for l, _ in SHAPES],
@@ -1550,22 +1705,24 @@ class SizeStockCommand(BaseCommand):
         shape = dict(SHAPES)[_selected_text(self.inputs.itemById('shape'))]
         units = self.um.defaultLengthUnits
         fmt = lambda cm: '{:g} {}'.format(round(self.um.convert(cm, 'cm', units), 3), units)
-        dovetail = shape == dm.SHAPE_DOVETAIL
+        dovetail = shape in dm.DOVETAIL_SHAPES
+        round_bar = shape in (sm.SHAPE_ROUND, dm.SHAPE_DOVETAIL_ROUND)
         for iid, _, _, _, _ in DOVETAIL_FIELDS:
             self.inputs.itemById(iid).isVisible = dovetail
         self.inputs.itemById('keep_lift').isVisible = not dovetail
         try:
             keep = self.inputs.itemById('keep_lift').value and not dovetail
             self.inputs.itemById('bottom').isEnabled = not keep and not dovetail
+            radius = None
+            if round_bar:
+                if getattr(self, 'radius', None) is None:
+                    self.radius = stock_ops.measure_radius(self.design)
+                radius = self.radius
             if dovetail:
-                self.result = dm.size(self.lo, self.hi, self._rule(), self._dims())
+                self.result = dm.size(self.lo, self.hi, self._rule(), self._dims(), round_bar=round_bar,
+                                      radius=radius)
                 text = '\n'.join(dm.describe(self.result, fmt))
             else:
-                radius = None
-                if shape == sm.SHAPE_ROUND:
-                    if getattr(self, 'radius', None) is None:
-                        self.radius = stock_ops.measure_radius(self.design)
-                    radius = self.radius
                 self.result = sm.size(self.lo, self.hi, self._rule(), shape, keep_lift=keep, radius=radius)
                 text = '\n'.join(sm.describe(self.result, fmt))
         except sm.StockError as ex:
@@ -1582,7 +1739,8 @@ class SizeStockCommand(BaseCommand):
 
     def on_execute(self, args):
         shape = dict(SHAPES)[_selected_text(self.inputs.itemById('shape'))]
-        msgs = stock_ops.set_shape(self.design, sm.SHAPE_ROUND if shape == sm.SHAPE_ROUND else sm.SHAPE_BOX)
+        msgs = stock_ops.set_shape(self.design, sm.SHAPE_ROUND if shape in (
+            sm.SHAPE_ROUND, dm.SHAPE_DOVETAIL_ROUND) else sm.SHAPE_BOX)
         msgs += stock_ops.write(self.design, self.result)
         if isinstance(self.result, dm.DovetailSize):
             msgs += self._write_dovetail()
@@ -1606,11 +1764,12 @@ class SizeStockCommand(BaseCommand):
             if p.expression != new:
                 msgs.append('{}: {} -> {}'.format(pname, p.expression, new))
                 p.expression = new
-        problems = dm.check(self.result.size[0], self.result.size[1], dovetail_ops.values(design))
+        problems = dm.check(self.result.size[0], self.result.size[1], dovetail_ops.values(design),
+                            self.result.round_bar)
         if problems:
             # raised inside the command, so Fusion rolls back the sizes written above
             raise ops.FixtureError('Dovetail not built, nothing changed: ' + ' '.join(problems))
-        msgs += dovetail_ops.build(design)
+        msgs += dovetail_ops.build(design, self.result.round_bar)
         msgs += dovetail_ops.add_to_op1_model(ops.active_design()[0], design)
         return msgs
 

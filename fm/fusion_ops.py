@@ -458,80 +458,80 @@ def inspect_fixture_document():
 
 
 def loose_components(design):
-    """Top-level components of a fixture file that won't move with its FM_ joint origins when the
-    file is placed by a joint. A component is anchored when it is locked to the file (ground to
-    parent), carries FM_ joint origins, or is joined (directly or through other components) to
-    something anchored; joints between free components don't count, so a base with its clamps
-    jointed to it is still loose as a group. Fusion keeps loose components where the file put
-    them, so the model shows in the wrong place on a plate or at OP2/OP3.
-    Returns one component per loose group: locking it brings the rest of its group along through
-    their joints. A joint moves its first component onto its second, so the one to lock is a
-    component joints have not moved (it is still where it was inserted, which is where Ground to
-    Parent puts it). Locking a moved one snaps it back to where it was first placed."""
+    """Components of a fixture file, at any depth, that won't move with its FM_ joint origins when
+    the file is placed by a joint. A component follows when it is locked to the one around it
+    (ground to parent), carries FM_ joint origins, or is joined or grouped (directly or through
+    others) with something that follows; joints between free components don't count, so a base with
+    its clamps jointed to it is still loose as a group. Fusion keeps loose components where the
+    file put them, so the model shows in the wrong place on a plate or at OP2/OP3.
+    Returns the full path of one component per loose group: locking it brings the rest along. A
+    joint moves its first component onto its second, so the one to lock is a component joints have
+    not moved (it is still where it was inserted, which is where Ground to Parent puts it)."""
     root = design.rootComponent
-    occs = {o.name: o for o in root.occurrences}
+    pieces, contexts = {}, [('', root)]
 
-    def top(occ):
-        return occ.fullPathName.split('+')[0] if occ else None
+    def walk(occs):
+        for occ in occs:
+            path = occ.fullPathName
+            try:
+                comp, ref = occ.component, occ.isReferencedComponent
+                # A linked file's insides can't be locked from here, so it counts as one piece.
+                bodies = comp.bRepBodies.count or (ref and any(o.bRepBodies.count for o in comp.allOccurrences))
+                fm = any(jo.name.upper().startswith('FM_') for jo in comp.allJointOrigins)
+                pieces[path] = {'bodies': bool(bodies), 'locked': bool(occ.isGroundToParent or occ.isGrounded or fm)}
+            except Exception:
+                pieces[path] = {'bodies': False, 'locked': True}  # unreadable: leave it alone
+                continue
+            if not ref:
+                contexts.append((path, comp))
+                walk(occ.childOccurrences)
 
-    anchored, links, has_body = set(), {name: set() for name in occs}, set()
-    moved, targets = {name: 0 for name in occs}, {name: 0 for name in occs}
-    for name, occ in occs.items():
-        try:
-            comp = occ.component
-            if comp.bRepBodies.count or any(o.bRepBodies.count for o in comp.allOccurrences):
-                has_body.add(name)
-            if occ.isGroundToParent or occ.isGrounded or any(
-                    jo.name.upper().startswith('FM_') for jo in comp.allJointOrigins):
-                anchored.add(name)
-        except Exception:
-            anchored.add(name)  # unreadable: leave it alone
-    for joint in list(root.joints) + list(root.asBuiltJoints):
-        try:
-            a, b = top(joint.occurrenceOne), top(joint.occurrenceTwo)
-        except Exception:
-            continue
-        if a in links and b in links and a != b:
-            links[a].add(b)
-            links[b].add(a)
-            if joint.objectType == adsk.fusion.Joint.classType():  # as-built joints move nothing
-                moved[a] += 1
-                targets[b] += 1
-        elif (a in links) != (b in links):
-            anchored.add(a if a in links else b)  # jointed to the file's own geometry
-    reached, todo = set(anchored), list(anchored)
-    while todo:
-        for nxt in links[todo.pop()] - reached:
-            reached.add(nxt)
-            todo.append(nxt)
-    out, seen = [], set()
-    for name in occs:
-        if name in reached or name in seen:
-            continue
-        group, todo = {name}, [name]
-        while todo:
-            for nxt in links[todo.pop()] - group:
-                group.add(nxt)
-                todo.append(nxt)
-        seen |= group
-        if group & has_body:
-            out.append(min(sorted(group), key=lambda n: (moved[n] > 0, -targets[n], -len(links[n]))))
-    return out
+    walk(root.occurrences)
+
+    def path_in(context, occ):
+        """Full path of a joint's side. A joint inside a component may name its occurrence from
+        that component, or through another copy of it."""
+        if occ is None:
+            return context
+        path = occ.fullPathName
+        if not context or path == context or path.startswith(context + '+'):
+            return path
+        if context + '+' + path in pieces:
+            return context + '+' + path
+        rest = path.split('+')[context.count('+') + 1:]
+        return '+'.join([context] + rest)
+
+    links = []
+    for context, comp in contexts:
+        for joint in list(comp.joints) + list(comp.asBuiltJoints):
+            try:
+                links.append((path_in(context, joint.occurrenceOne), path_in(context, joint.occurrenceTwo),
+                              joint.objectType == adsk.fusion.Joint.classType()))  # as-built ones move nothing
+            except Exception:
+                continue
+        for group in comp.rigidGroups:
+            try:
+                paths = [path_in(context, o) for o in group.occurrences]
+            except Exception:
+                continue
+            links += [(paths[0], other, False) for other in paths[1:]]
+    return jm.loose_groups(pieces, links)
 
 
 def lock_loose_components(names):
-    """Ground the named top-level components to their parent in the active (fixture) document
+    """Ground the components at these full paths to their parent in the active (fixture) document
     and save a new version, so Register never stores a fixture that falls apart when placed."""
     doc, design = active_design()
-    occs = design.rootComponent.occurrences
-    before = {o.name: o.transform2.asArray() for o in occs}
-    locked = [occs.itemByName(name) for name in names]
-    locked = [o for o in locked if o is not None]
+    occs = list(design.rootComponent.allOccurrences)
+    before = {o.fullPathName: o.transform2.asArray() for o in occs}
+    by_path = {o.fullPathName: o for o in occs}
+    locked = [by_path[name] for name in names if name in by_path]
+    locked = [o.nativeObject or o for o in locked]   # set it in the component that holds the piece
     for occ in locked:
         occ.isGroundToParent = True
     adsk.fusion.Design.cast(design).computeAll()
-    shifted = [o.name for o in occs
-               if o.name in before and any(abs(x - y) > 1e-6 for x, y in zip(before[o.name], o.transform2.asArray()))]
+    shifted = [o.name for o in design.rootComponent.allOccurrences if o.fullPathName in before and any(
+        abs(x - y) > 1e-6 for x, y in zip(before[o.fullPathName], o.transform2.asArray()))]
     if shifted:
         for occ in locked:
             occ.isGroundToParent = False
@@ -1409,7 +1409,7 @@ def _apply_fixture(entry, mount_key, workpiece_jo, z_offset_cm=0.0, angle_rad=0.
 
 
 def _loose_children(occ, tol_cm=0.001):
-    """Child components of a referenced file that stayed behind when the joints moved it: free
+    """Components of a referenced file, at any depth, that stayed behind when the joints moved it: free
     (not grounded to parent, not jointed) children with no FM_ joint origins of their own. A
     joint origin in the file's top level then moves without the body it describes. (Leftover
     unnamed joint origins in the child don't count: the add-in never joints to them.)"""
@@ -1425,6 +1425,8 @@ def _loose_children(occ, tol_cm=0.001):
             a, b = want.translation, child.transform2.translation
             if ((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2) ** 0.5 > tol_cm:
                 out.append(child.name)
+            else:
+                out += _loose_children(child, tol_cm)
         except Exception:
             continue
     return out

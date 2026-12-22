@@ -99,6 +99,76 @@ def squares(points, up, patterns_mm=PATTERNS_MM, tol_mm=_TOL_MM):
     return found
 
 
+def hole_mouth(on_axis, rims, out, tol_cm=0.005):
+    """Where a hole opens onto the face that seats: of the circle centers `rims` (edges of flat
+    faces looking along `out`), the one on the hole's axis that is farthest out. The axis runs
+    through `on_axis` along `out` (a unit vector). None when no rim is on the axis."""
+    on = [r for r in rims if norm(flat(sub(r, on_axis), out)) < tol_cm]
+    return max(on, key=lambda r: dot(r, out)) if on else None
+
+
+def dovetail(up, top, flanks, pin=None, center=None, slot_end_cm=0.075):
+    """Measure a dovetail fixture. `up`: the top face's outward normal; `top`: points round the edge
+    of the surface the stock sits on; `flanks`: (point, outward normal) of the two angled faces that
+    hold the dovetail; `pin`: a point on the alignment pin's axis; `center`: the stud pattern's center
+    (else the middle of the top, along the dovetail). Returns a dict:
+      mount, x       FM_Mount's point (on the top, midway between the flanks) and X direction
+      width_mm       the stock's throat width: between the flanks where they meet the top
+      land_mm        the top's width across the dovetail
+      pin_offset_mm  the pin from the center along X, None without a pin
+      angle_deg      flank angle
+      notes          things to check
+    X runs along the dovetail, toward the pin: the stock's pin slot is on its +X side."""
+    up = unit(up)
+    if len(flanks) != 2:
+        raise RigError('Pick the two angled faces that hold the dovetail, one on each side.')
+    if not top:
+        raise RigError('Pick the top face the stock sits on.')
+    height = dot(top[0], up)
+    (p1, n1), (p2, n2) = [(p, unit(n)) for p, n in flanks]
+    if dot(n1, up) > -0.05 or dot(n2, up) > -0.05:
+        raise RigError('The flanks are the angled faces that lean in over the dovetail (they face down).')
+    if norm(flat(n1, up)) < 0.05 or norm(flat(n2, up)) < 0.05:
+        raise RigError('A picked flank is flat. Pick the angled faces that hold the dovetail.')
+    across = unit(flat(n1, up))
+    if abs(dot(across, unit(flat(n2, up))) + 1.0) > 1e-3:
+        raise RigError('The two flanks must face each other, one on each side of the dovetail.')
+
+    def meets_top(p, n):
+        return (dot(n, p) - dot(n, up) * height) / dot(n, across)
+
+    s1, s2 = meets_top(p1, n1), meets_top(p2, n2)
+    width = s2 - s1                       # flank 1 faces along `across`, toward flank 2
+    if width <= 0:
+        raise RigError('The two flanks overlap. Is the clamp modelled closed past the dovetail?')
+    along = cross(up, across)
+    spread = [dot(p, along) for p in top]
+    sides = [dot(p, across) for p in top]
+    mid = dot(center, along) if center else (min(spread) + max(spread)) / 2.0
+    mount = tuple(a + b + c for a, b, c in zip(scale(along, mid), scale(across, (s1 + s2) / 2.0), scale(up, height)))
+    x, offset, notes = along, None, []
+    angles = [math.degrees(math.atan2(norm(flat(n, up)), -dot(n, up))) for n in (n1, n2)]
+    if abs(angles[0] - angles[1]) > 0.5:
+        notes.append('The flanks have different angles ({:.1f} and {:.1f} deg).'.format(*angles))
+    if center and abs(dot(center, across) - (s1 + s2) / 2.0) > 0.01:
+        notes.append('The dovetail is {:.2f} mm off the center of the stud pattern. If the clamp is modelled '
+                     'open or closed, the width is off too.'.format(
+                         10.0 * abs(dot(center, across) - (s1 + s2) / 2.0)))
+    if pin:
+        d = sub(pin, mount)
+        if dot(d, x) < 0:
+            x = scale(x, -1.0)
+        offset = dot(d, x)
+        if offset < 0.01:
+            raise RigError('The pin is at the middle of the dovetail, so it can\'t tell which way X goes.')
+        # The stock's slot comes in from one side and ends just past the middle (seen from above,
+        # the far side is -Y here): a pin beyond that end would hit solid stock.
+        if dot(d, cross(up, x)) < -slot_end_cm - 1e-4:
+            notes.append('The pin is past the end of the stock\'s pin slot (DovetailSlotEnd). Check the pin hole.')
+    return {'mount': mount, 'x': x, 'width_mm': width * 10.0, 'land_mm': (max(sides) - min(sides)) * 10.0,
+            'pin_offset_mm': None if offset is None else offset * 10.0, 'angle_deg': angles[0], 'notes': notes}
+
+
 def position_names(centers, ref, x, up, tol_cm=0.5):
     """Names for receiver positions from where each sits relative to the plate center `ref`:
     Center, Left / Right along X, Front / Back across it (Front = toward -Y of the rig frame).

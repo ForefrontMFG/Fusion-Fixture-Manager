@@ -3,8 +3,9 @@ picked edge runs along the stock's X, with its bottom center on FM_Part. Fusion 
 orientmath.
 
 The part is held by a rigid joint ("FM Part") from the picked face to FM_Part, with the angle and
-offsets measured to land it exactly; so it follows Model Component (and PartLift) like a hand-made
-joint. A moved-and-grounded occurrence doesn't: Fusion keeps a scripted move in world space, and
+offsets measured to land it exactly (a round section lying flat is jointed to a sideways joint
+origin at FM_Part, since a rigid joint keeps the two Z axes in line); so it follows Model Component
+(and PartLift) like a hand-made joint. A moved-and-grounded occurrence doesn't: Fusion keeps a scripted move in world space, and
 grounding it snaps it back. Joints that held the part before are removed.
 """
 
@@ -21,6 +22,9 @@ from . import stock_ops
 from .fusion_ops import FixtureError
 
 PART_ORIGIN = 'FM_Part'
+# Joint origin in Model Component at FM_Part with its Z lying flat, to hold a part by a round section
+# or side face that doesn't point up. Not named FM_*: it isn't a mount point.
+SIDE_ORIGIN = 'Part Side Mount'
 
 
 def _vec(p):
@@ -72,19 +76,24 @@ def on_part(ent, part):
 
 
 def _default_edge(face):
-    """The face's longest straight edge, for when no X edge is picked."""
+    """The face's longest straight edge, for when no X edge is picked. None on a round face."""
     best, length = None, 0.0
     for edge in face.edges:
         if isinstance(edge.geometry, adsk.core.Line3D) and edge.length > length:
             best, length = edge, edge.length
-    if best is None:
-        raise FixtureError('The face has no straight edge to take X from. Pick an X edge.')
     return best
+
+
+def _own_axes(part):
+    """The part's own X, Y and Z as it sits now, in world directions."""
+    _, *own = part.transform2.getAsCoordinateSystem()
+    return [_vec(v) for v in own]
 
 
 def plan(design, face, edge=None, mode=om.SITS_DOWN, turns=0, flip=False):
     """{'frame': (x, y, z), 'center': bottom center (world), 'size': (sx, sy, sz)} for the part as
-    it is now."""
+    it is now. Without an X edge the face's longest straight edge is used; a round face has none, so
+    X comes from the part's own axis most square to it ('round_face' is then True)."""
     _, _, part = find_part(design)
     if not on_part(face, part):
         raise FixtureError('Pick a face on the part ({}).'.format(part.name))
@@ -93,10 +102,49 @@ def plan(design, face, edge=None, mode=om.SITS_DOWN, turns=0, flip=False):
     ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
     if not isinstance(face.geometry, adsk.core.Plane):
         raise FixtureError('Pick a flat face.')
+    edge = edge or _default_edge(face)
+    x = rig_ops.direction(edge) if edge else om.most_square(_vec(normal), _own_axes(part))
     try:
-        frame = om.axes(_vec(normal), rig_ops.direction(edge or _default_edge(face)), mode, turns, flip)
+        frame = om.axes(_vec(normal), x, mode, turns, flip)
     except rm.RigError as ex:
         raise FixtureError(str(ex))
+    return dict(_placed(part, frame), round_face=edge is None)
+
+
+def axis_direction(ent):
+    """World direction of a picked axis: a round face's or circular edge's axis, a flat face's normal,
+    or a straight edge / sketch line / construction axis."""
+    g = getattr(ent, 'geometry', None)
+    if adsk.fusion.BRepFace.cast(ent) and isinstance(g, (adsk.core.Cylinder, adsk.core.Cone)):
+        return _vec(g.axis)
+    if adsk.fusion.BRepEdge.cast(ent) and isinstance(g, (adsk.core.Circle3D, adsk.core.Arc3D)):
+        return _vec(g.normal)
+    return rig_ops.direction(ent)
+
+
+def plan_axes(design, first, along, second=None, second_along=om.ALONG_Y, turns=0, flip=False):
+    """plan() from picked axes. Without a second axis the part's own axis most square to the first
+    is used. 'off_square' is how far (deg) two picked axes are from 90 deg."""
+    _, _, part = find_part(design)
+    if not on_part(first, part):
+        raise FixtureError('Pick the first axis on the part ({}).'.format(part.name))
+    if second is not None and getattr(second, 'body', None) is not None and not on_part(second, part):
+        raise FixtureError('Pick the second axis on the part, or a sketch line / construction axis.')
+    d1 = axis_direction(first)
+    if second is not None:
+        d2 = axis_direction(second)
+    else:
+        d2 = om.most_square(d1, _own_axes(part))
+        if second_along == along:
+            second_along = om.ALONG_Y if along != om.ALONG_Y else om.ALONG_X
+    try:
+        frame = om.axes_from(d1, along, d2, second_along, turns, flip)
+    except rm.RigError as ex:
+        raise FixtureError(str(ex))
+    return dict(_placed(part, frame), off_square=om.off_square(d1, d2) if second is not None else 0.0)
+
+
+def _placed(part, frame):
     bodies = stock_ops._part_bodies(part)
     if not bodies:
         raise FixtureError('The part has no visible solid bodies.')
@@ -152,14 +200,36 @@ def _local(frame_inv, m):
 
 
 def _residual(design, frame_inv, want_local):
-    """(rotation error, (dx, dy, dz) still to go in FM_Part's frame) for the part as it is now."""
+    """(rotation error, (dx, dy, dz) still to go in the target origin's frame) for the part as it is now."""
     now = _local(frame_inv, _world(design))
     rot = sum(abs(now.getCell(r, c) - want_local.getCell(r, c)) for r in range(3) for c in range(3))
     return rot, tuple(want_local.getCell(r, 3) - now.getCell(r, 3) for r in range(3))
 
 
+def _geometry(ent):
+    """Joint geometry on a flat face, round face or circular edge; its Z is axis_direction(ent)."""
+    G, K = adsk.fusion.JointGeometry, adsk.fusion.JointKeyPointTypes
+    if adsk.fusion.BRepEdge.cast(ent):
+        return G.createByCurve(ent, K.CenterKeyPoint)
+    if isinstance(ent.geometry, adsk.core.Plane):
+        return G.createByPlanarFace(ent, None, K.CenterKeyPoint)
+    return G.createByNonPlanarFace(ent, K.MiddleKeyPoint)
+
+
+def _target(model, axis):
+    """The joint origin to hold the part on: FM_Part, or for a pick lying along the stock's X or Y
+    (axis 0 or 1) the sideways origin at the same point, made new. Call after the old joint is gone."""
+    comp = model.component
+    rig_ops._remove_old(comp, SIDE_ORIGIN)
+    if axis == om.UP:
+        return _part_origin(model)
+    o, x, z = rig_ops._frame(comp.jointOrigins.itemByName(PART_ORIGIN))
+    rig_ops.place_origin(comp, SIDE_ORIGIN, o, z, x if axis == om.ALONG_X else rm.cross(z, x))
+    return comp.jointOrigins.itemByName(SIDE_ORIGIN).createForAssemblyContext(model)
+
+
 def _face_joint(design, face, origin, flip):
-    geo = adsk.fusion.JointGeometry.createByPlanarFace(face, None, adsk.fusion.JointKeyPointTypes.CenterKeyPoint)
+    geo = _geometry(face)
     ji = design.rootComponent.joints.createInput(geo, origin)
     ji.setAsRigidJointMotion()
     ji.isFlipped = flip
@@ -184,9 +254,11 @@ def _turn(design, joint, frame_inv, want_local):
     if best[0] < 1e-4:
         return True
     # An X edge that isn't square to the face's own axes: solve the remaining angle.
+    # Measured on the part axis lying flattest across the joint's Z (one along Z shows no turn).
     now = _local(frame_inv, _world(design))
-    err = (math.atan2(want_local.getCell(1, 0), want_local.getCell(0, 0))
-           - math.atan2(now.getCell(1, 0), now.getCell(0, 0)))
+    c = max(range(3), key=lambda i: math.hypot(want_local.getCell(0, i), want_local.getCell(1, i)))
+    err = (math.atan2(want_local.getCell(1, c), want_local.getCell(0, c))
+           - math.atan2(now.getCell(1, c), now.getCell(0, c)))
     for a in (best[1] + err, best[1] - err):
         joint.angle.value = a
         if _residual(design, frame_inv, want_local)[0] < 1e-4:
@@ -195,19 +267,20 @@ def _turn(design, joint, frame_inv, want_local):
 
 
 def place(design, result, face):
-    """Hold the part with a rigid joint from the picked face to FM_Part, set so result['center']
-    lands on FM_Part with result['frame'] along its axes. A joint (not a moved, grounded part)
+    """Hold the part with a rigid joint from the picked face (or round section) to FM_Part,
+    set so result['center'] lands on FM_Part with result['frame'] along its axes. A joint (not a moved, grounded part)
     keeps the part following Model Component when PartLift changes. Returns message lines."""
     model, native, part = find_part(design)
     origin = _part_origin(model)
-    frame_inv = origin.transform.copy()
-    frame_inv.invert()
+    direction = axis_direction(face)
+    axis = om.carrier(direction, result['frame'])
+    if axis is None:
+        raise FixtureError('The pick does not line up with the stock. Pick another face or axis.')
     to_frame = _matrix(result['center'], result['frame'])
     to_frame.invert()
     want = part.transform2.copy()                    # world, as the part is now
     want.transformBy(to_frame)                       # into the picked frame (bottom center at 0)
     want.transformBy(origin.transform)               # onto FM_Part
-    want_local = _local(frame_inv, want)             # in FM_Part's frame
 
     msgs = []
     holders = _holders(design, part)
@@ -218,6 +291,10 @@ def place(design, result, face):
         msgs.append('Removed joints that held the part: {}.'.format(', '.join(names)))
     if native.isGroundToParent:
         native.isGroundToParent = False
+    origin = _target(model, axis)
+    frame_inv = origin.transform.copy()
+    frame_inv.invert()
+    want_local = _local(frame_inv, want)             # in the target origin's frame
 
     joint = None
     for flip in (False, True):
@@ -229,7 +306,7 @@ def place(design, result, face):
     if joint is None:
         raise FixtureError('Could not turn the part to the picked orientation with a joint.')
 
-    # Offsets: measure how each one moves the part in FM_Part's frame, then solve.
+    # Offsets: measure how each one moves the part in the target's frame, then solve.
     _, need = _residual(design, frame_inv, want_local)
     offsets = (joint.offsetX, joint.offsetY, joint.offset)
     cols = []

@@ -410,3 +410,73 @@ def setup_station(name):
     """'OP1' .. 'OP9' from a CAM setup name such as 'Op 1', 'OP2 Finish', 'op-4'; else None."""
     m = re.search(r'\bop[\s_-]*([1-9])(?!\d)', name, re.IGNORECASE)
     return 'OP' + m.group(1) if m else None
+
+
+# ------------------------------------------------------------------ loose pieces of a fixture file
+
+def nearest(path, known):
+    """`path` or its closest enclosing occurrence that is in `known`; '' (the file) if none."""
+    while path and path not in known:
+        path = path.rpartition('+')[0]
+    return path
+
+
+def _loose_once(pieces, links):
+    """One round of loose_groups(). `pieces`: {full path: {'locked',
+    'bodies'}} for every occurrence at any depth, 'locked' meaning fixed to the one around it.
+    `links`: (path, path, moves) per joint or rigid group pair, '' being the file itself; `moves`
+    is True for a joint that moved its first piece onto its second. A piece follows when locked
+    pieces and links lead from it to the file. Returns the one piece to lock per loose group that
+    holds bodies: one no joint has moved, preferably one others are jointed to."""
+    near = {path: set() for path in pieces}
+    near[''] = set()
+    moved, targets = dict.fromkeys(near, 0), dict.fromkeys(near, 0)
+
+    def connect(a, b):
+        near[a].add(b)
+        near[b].add(a)
+
+    for path, piece in pieces.items():
+        if piece['locked']:
+            connect(path, nearest(path.rpartition('+')[0], pieces))
+    for a, b, moves in links:
+        a, b = nearest(a, pieces), nearest(b, pieces)
+        if a != b:
+            connect(a, b)
+            if moves:
+                moved[a] += 1
+                targets[b] += 1
+
+    def group_of(start):
+        group, todo = {start}, [start]
+        while todo:
+            for nxt in near[todo.pop()] - group:
+                group.add(nxt)
+                todo.append(nxt)
+        return group
+
+    seen, out = group_of(''), []
+    for path in pieces:
+        if path in seen:
+            continue
+        group = group_of(path)
+        seen |= group
+        if any(pieces[p]['bodies'] for p in group):
+            # The outermost piece: locking an inner one only ties it to a piece that is loose itself.
+            out.append(min(sorted(group), key=lambda n: (n.count('+'), moved[n] > 0, -targets[n], -len(near[n]))))
+    return out
+
+
+def loose_groups(pieces, links):
+    """Pieces to lock so that everything with bodies in a fixture file moves with the file (see
+    _loose_once). Locking a piece inside a component that is loose itself isn't enough, so this
+    repeats until nothing is left: the enclosing component is then listed too."""
+    pieces = {path: dict(piece) for path, piece in pieces.items()}
+    out = []
+    while True:
+        found = [p for p in _loose_once(pieces, links) if p not in out]
+        if not found:
+            return out
+        for path in found:
+            pieces[path]['locked'] = True
+        out += found
